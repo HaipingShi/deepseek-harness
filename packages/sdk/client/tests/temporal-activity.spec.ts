@@ -50,6 +50,7 @@ function completedResult(): RunResult {
   return {
     sessionId: 'session-temporal-receipt',
     finalResponse: 'durable answer',
+    finishReason: 'completed',
     notifications: [],
     events: [
       {

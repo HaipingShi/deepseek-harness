@@ -173,7 +173,7 @@ const homeAndGuide = pairedPages([
   {
     source: 'docs/user/guide/plugin-market.md',
     route: 'guide/plugin-market.md',
-    label: { root: '插件市场', en: 'Plugin markets' },
+    label: { root: '插件索引', en: 'Plugin indexes' },
     sidebar: { root: 'zh-guide', en: 'en-guide' },
     section: { root: '集成', en: 'Integrations' },
     order: 2,
@@ -192,7 +192,7 @@ const homeAndGuide = pairedPages([
     label: { root: 'ToolHive MCP 运行时', en: 'ToolHive MCP runtime' },
     sidebar: { root: 'zh-guide', en: 'en-guide' },
     section: { root: '集成', en: 'Integrations' },
-    order: 2,
+    order: 3,
   },
   {
     source: 'docs/user/guide/mcp-browser.md',
@@ -200,7 +200,7 @@ const homeAndGuide = pairedPages([
     label: { root: 'Playwright MCP 浏览器', en: 'Playwright MCP browser' },
     sidebar: { root: 'zh-guide', en: 'en-guide' },
     section: { root: '集成', en: 'Integrations' },
-    order: 3,
+    order: 4,
   },
   {
     source: 'docs/user/guide/external-evaluation.md',
@@ -208,7 +208,7 @@ const homeAndGuide = pairedPages([
     label: { root: '外部评测', en: 'External evaluation' },
     sidebar: { root: 'zh-guide', en: 'en-guide' },
     section: { root: '集成', en: 'Integrations' },
-    order: 4,
+    order: 5,
   },
   {
     source: 'docs/user/guide/a2a-delegation.md',
@@ -216,7 +216,7 @@ const homeAndGuide = pairedPages([
     label: { root: 'A2A 委派', en: 'A2A delegation' },
     sidebar: { root: 'zh-guide', en: 'en-guide' },
     section: { root: '集成', en: 'Integrations' },
-    order: 5,
+    order: 6,
   },
   {
     source: 'docs/user/guide/microsandbox-mcp.md',
@@ -224,7 +224,7 @@ const homeAndGuide = pairedPages([
     label: { root: 'Microsandbox 微虚拟机', en: 'Microsandbox microVMs' },
     sidebar: { root: 'zh-guide', en: 'en-guide' },
     section: { root: '集成', en: 'Integrations' },
-    order: 6,
+    order: 7,
   },
   {
     source: 'docs/user/guide/temporal-orchestration.md',
@@ -232,7 +232,7 @@ const homeAndGuide = pairedPages([
     label: { root: 'Temporal 持久编排', en: 'Temporal orchestration' },
     sidebar: { root: 'zh-guide', en: 'en-guide' },
     section: { root: '集成', en: 'Integrations' },
-    order: 7,
+    order: 8,
   },
 ])
 
