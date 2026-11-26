@@ -148,8 +148,7 @@ describe('mcp-client: bridged tools across two real dsh processes', () => {
       const failed = run.events.find((event): event is SessionEvent<'tool/result'> =>
         event.type === 'tool/result' && (event.data as { message: { source: { callId: string } } }).message.source.callId === 'mcp-resume-a')
       expect(failed).toBeDefined()
-      const block = failed?.data.message.content[0]
-      expect(block).toMatchObject({ type: 'tool-result', isError: true })
+      expect(failed?.data.message).toMatchObject({ role: 'tool', isError: true })
     } finally {
       await rm(noMcpRoot, { recursive: true, force: true })
     }

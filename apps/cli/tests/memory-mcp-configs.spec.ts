@@ -195,6 +195,7 @@ describe('third-party memory MCP example overlays', () => {
           baseConfig,
           patches,
           (ctx) => {
+            ctx.loader.builtins['memory-test-session-projection'] = SessionProjectionRegistry
             ctx.loader.builtins['memory-test-system-prompt'] = SystemPrompt
             ctx.loader.builtins['memory-test-tools'] = ToolRuntime
             ctx.loader.builtins['memory-test-mcp-client'] = McpClient
@@ -227,6 +228,7 @@ describe('third-party memory MCP example overlays', () => {
       patches,
       (ctx) => {
         liveContexts.add(ctx)
+        ctx.loader.builtins['memory-test-session-projection'] = SessionProjectionRegistry
         ctx.loader.builtins['memory-test-system-prompt'] = SystemPrompt
         ctx.loader.builtins['memory-test-tools'] = ToolRuntime
         ctx.loader.builtins['memory-test-mcp-client'] = McpClient

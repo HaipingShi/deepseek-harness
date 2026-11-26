@@ -38,6 +38,12 @@
   config:
     root: !!js process.env.MCP_RESUME_ROOT + '/sessions'
 
+- id: sandbox-policy
+  inject: []
+  config:
+    mode: !!js process.env.DSH_PERMISSION_MODE ?? 'workspace-write'
+    workspaceRoot: !!js process.cwd()
+
 - insert:
     - id: mcp-fixture
       name: '@deepseek-ai/dsh-mcp-client'

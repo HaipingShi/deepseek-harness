@@ -12,6 +12,7 @@
   disabled: true
 
 - id: agent-loop
+  inject: [sessionPersistence]
   config:
     agents:
       - id: main
@@ -35,6 +36,12 @@
 - id: session-persistence-jsonl
   config:
     root: !!js process.env.MCP_RESUME_ROOT + '/sessions'
+
+- id: sandbox-policy
+  inject: []
+  config:
+    mode: !!js process.env.DSH_PERMISSION_MODE ?? 'workspace-write'
+    workspaceRoot: !!js process.cwd()
 
 - insert:
     - id: mcp-resume-mock-llm
