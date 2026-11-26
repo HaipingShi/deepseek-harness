@@ -32,7 +32,7 @@ class FakeRuntime extends PtcRuntime {
 
   readonly language = 'typescript'
   readonly isolation = 'fake'
-  behavior: (request: PtcRunRequest) => Promise<PtcRunResult> = () => Promise.resolve({ logs: [] })
+  behavior: (request: PtcRunRequest) => Promise<PtcRunResult> = () => Promise.resolve({ output: [] })
 
   run(request: PtcRunRequest): Promise<PtcRunResult> {
     return this.behavior(request)
@@ -254,7 +254,7 @@ describe('PTC nested sub-dispatches', () => {
           outcomes.push(error instanceof Error && 'toolName' in error ? `denied:${String((error as { toolName: unknown }).toolName)}` : 'error')
         }
       }
-      return { logs: [], value: outcomes.join(',') }
+      return { output: [], value: outcomes.join(',') }
     }
     const adapter = new MockAdapter([
       toolCallResponse('rc1', 'run_code', { code: 'probe(); probe(); probe()', description: 'Nested budget scenario' }),

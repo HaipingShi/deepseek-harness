@@ -40,7 +40,11 @@ function fixtureConfig(): Config {
     env: {},
     cwd: packageDir,
     toolCallTimeoutMs: 15_000,
+    closeTimeoutMs: 5_000,
+    expandTemplates: false,
     failOnStartupError: true,
+    toolLoading: 'eager',
+    catalogDescriptionMaxLength: 160,
   }
 }
 

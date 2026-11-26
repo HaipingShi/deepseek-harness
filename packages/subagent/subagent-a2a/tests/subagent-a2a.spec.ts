@@ -201,7 +201,8 @@ describe('A2A provider through the official SDK', () => {
     const run = await ctx.subagents.startActivation({
       provider: 'a2a',
       label: 'a2a fixture task',
-      request: { prompt: [{ type: 'text', text: 'hello' }], parent },
+      prompt: [{ type: 'text', text: 'hello' }],
+      parent,
       signal: new AbortController().signal,
       delivery: 'caller',
     })
@@ -221,7 +222,8 @@ describe('A2A provider through the official SDK', () => {
     await expect(ctx.subagents.startActivation({
       provider: 'a2a',
       label: 'a2a fixture task',
-      request: { prompt: [{ type: 'reasoning', text: 'private' }], parent },
+      prompt: [{ type: 'reasoning', text: 'private' }],
+      parent,
       signal: new AbortController().signal,
       delivery: 'caller',
     })).rejects.toThrow('accepts text prompt blocks only')
@@ -253,7 +255,8 @@ describe('A2A provider through the official SDK', () => {
     const run = await ctx.subagents.startActivation({
       provider: 'a2a',
       label: 'a2a fixture task',
-      request: { prompt: [{ type: 'text', text: 'hello' }], parent },
+      prompt: [{ type: 'text', text: 'hello' }],
+      parent,
       signal: new AbortController().signal,
       delivery: 'caller',
     })

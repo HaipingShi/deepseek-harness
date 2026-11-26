@@ -271,7 +271,7 @@ describe('dsh web DevBoard runtime control through the real CLI', () => {
 
       const exchange = await fetch(handoff, { redirect: 'manual' })
       expect(exchange.status).toBe(303)
-      expect(exchange.headers.get('location')).toBe('/')
+      expect(exchange.headers.get('location')).toBe('./')
       const setCookie = exchange.headers.get('set-cookie')
       if (setCookie === null) throw new Error('handoff exchange omitted Set-Cookie')
       const cookie = setCookie.split(';', 1)[0]!

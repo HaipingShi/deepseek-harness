@@ -27,6 +27,9 @@
       "path": "../../client/connection/tsconfig.host.json"
     },
     {
+      "path": "../../host/authentication-token"
+    },
+    {
       "path": "../../host/frontend-static"
     },
     {
