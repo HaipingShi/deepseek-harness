@@ -9,6 +9,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { GH_COMMANDS } from '../src/commands.ts'
 import * as ForgeGitHub from '../src/index.ts'
 import { briefNode, pull, pullRequestNode } from './fixtures.ts'
+import { liveConfig, omitsGeneratedPage } from '../../../settings/settings/tests/live-config.ts'
 
 let ctx: Context | undefined
 
@@ -65,7 +66,7 @@ describe('forge-github plugin', () => {
     const context = await forge()
     await context.plugin(ForgeGitHub, { hosts: ['github.com', 'ghe.corp.example'] })
 
-    expect(context.forge.viewerSources()).toEqual([{
+    expect(context.forge.viewer.sources()).toEqual([{
       forge: 'github', hosts: ['github.com', 'ghe.corp.example'], filters: new Set(['review-requested', 'authored', 'involved']), maxItems: 50,
     }])
   })
@@ -93,8 +94,8 @@ describe('forge-github plugin', () => {
 
   it.each([
     [{ ghCommand: '  ' }, 'forge-github: ghCommand must not be empty'],
-    [{ hosts: [] }, 'forge-github: hosts must list at least one host'],
-    [{ hosts: ['https://github.com'] }, 'forge-github: invalid host "https://github.com"'],
+    [{ hosts: [] }, '$.hosts expected array length >= 1 but got 0'],
+    [{ hosts: ['https://github.com'] }, '$.hosts[0] expect string to match regexp'],
     [{ timeoutMs: 0 }, 'forge-github: timeoutMs must be a positive integer no greater than 2147483647'],
     [{ timeoutMs: 2_147_483_648 }, 'forge-github: timeoutMs must be a positive integer no greater than 2147483647'],
     [{ timeoutMs: 1.5 }, 'forge-github: timeoutMs must be a positive integer no greater than 2147483647'],
@@ -117,12 +118,72 @@ describe('forge-github plugin', () => {
     await expect(context.plugin(ForgeGitHub, config)).rejects.toThrow(message)
   })
 
+  it('serves the host list a live edit sets without mounting again', async () => {
+    const context = await forge()
+    const live = await liveConfig(context, ForgeGitHub)
+    expect(context.forge.repositoryFromRemote('https://ghe.corp.example/team/svc.git')).toBeUndefined()
+
+    await live.update({ hosts: ['github.com', 'ghe.corp.example'] })
+
+    expect(context.forge.repositoryFromRemote('https://ghe.corp.example/team/svc.git')).toEqual({ forge: 'github', host: 'ghe.corp.example', owner: 'team', name: 'svc' })
+    expect(context.forge.repositoryFromRemote('https://github.com/octo/demo.git')).toBeDefined()
+    // Identity only: printing a Fiber walks Context proxies.
+    expect(Object.is(live.entry.fiber, live.fiber)).toBe(true)
+
+    await live.update({ hosts: ['github.com'] })
+    expect(context.forge.repositoryFromRemote('https://ghe.corp.example/team/svc.git')).toBeUndefined()
+  })
+
+  it('keeps serving its previous hosts when a live edit adds one another provider serves', async () => {
+    const context = await forge()
+    context.forge.register({ ...otherProvider(), hosts: ['code.example.test'] })
+    const live = await liveConfig(context, ForgeGitHub)
+    const warned = vi.spyOn(context.logger, 'warn').mockImplementation(() => {})
+
+    await live.update({ hosts: ['github.com', 'code.example.test'] })
+
+    expect(context.forge.repositoryFromRemote('https://github.com/octo/demo.git')).toMatchObject({ forge: 'github', host: 'github.com' })
+    expect(context.forge.changeRequestFromUrl('https://code.example.test/octo/demo/pull/1')).toBeUndefined()
+    expect(warned.mock.calls.map((call): unknown => call[0]).some(value => value instanceof AggregateError
+      && value.errors.some(member => member instanceof Error
+        && member.message === 'forge: host "code.example.test" is already served by the "gitlab" provider'))).toBe(true)
+  })
+
+  it('keeps its own instance off the generated Settings pages', async () => {
+    await omitsGeneratedPage(async (context) => {
+      await context.plugin(ForgeService)
+      return context.plugin(ForgeGitHub, {})
+    })
+  })
+
+  it('reports tool-missing on every platform when no file has the name of a bare ghCommand', async () => {
+    const context = await forge()
+    await context.plugin(ForgeGitHub, { ghCommand: 'dsh-forge-github-spec-absent-gh' })
+    const signal = new AbortController().signal
+    const missing = 'gh was not found: dsh-forge-github-spec-absent-gh'
+
+    await expect(context.forge.readiness({ forge: 'github', host: 'github.com' }, signal))
+      .resolves.toEqual({ state: 'tool-missing', message: missing, signIn: null })
+    await expect(context.forge.viewer.count('github', 'github.com', signal)).resolves.toEqual({ code: 'tool-missing', message: missing })
+  })
+
   it('does not apply timer limits to the output byte budget', async () => {
     const context = await forge()
     await context.plugin(ForgeGitHub, { maxOutputBytes: 2_147_483_648 })
     expect(context.forge.repositoryFromRemote('https://github.com/octo/demo.git')).toBeDefined()
   })
 })
+
+/** A provider of the `gitlab` family that serves nothing it is asked. */
+function otherProvider(): Parameters<Context['forge']['register']>[0] {
+  const never = (): never => { throw new Error('not called') }
+  return {
+    forge: 'gitlab', hosts: [], label: 'GitLab', changeRequestNoun: 'merge-request',
+    repositoryFromRemote: () => undefined, changeRequestFromUrl: () => undefined, changeRequestUrl: never,
+    findByHead: never, readiness: never,
+    status: { fetch: never }, actions: { markReady: never, merge: never }, code: { diff: never, fileText: never, fileUrl: never },
+  }
+}
 
 // The recording `gh` is a POSIX shell script, as in gh.spec.ts.
 describe.skipIf(process.platform === 'win32')('forge-github plugin status queries', () => {
@@ -133,8 +194,8 @@ describe.skipIf(process.platform === 'win32')('forge-github plugin status querie
   })
 
   /**
-   * A `gh` that appends the pull request numbers of each query to a log and answers `node` for each; a query that
-   * names pull request `hangOn` never answers.
+   * A `gh` that appends the pull request numbers of each query, read from standard input, to a log and answers `node`
+   * for each; a query that names pull request `hangOn` never answers.
    */
   async function recordingGh(
     node: Record<string, unknown>, hangOn?: number,
@@ -145,7 +206,7 @@ describe.skipIf(process.platform === 'win32')('forge-github plugin status querie
     const log = join(root, 'queries.log')
     await writeFile(command, [
       '#!/bin/sh',
-      'numbers=$(printf "%s" "$*" | grep -o "pullRequest(number: [0-9]*)" | grep -o "[0-9]*" | tr "\\n" " ")',
+      'numbers=$(grep -o "pullRequest(number: [0-9]*)" | grep -o "[0-9]*" | tr "\\n" " ")',
       `printf "%s\\n" "$numbers" >> ${JSON.stringify(log)}`,
       ...hangOn === undefined ? [] : [`case " $numbers" in *" ${hangOn} "*) exec sleep 60;; esac`],
       'fields=""; index=0',
@@ -174,8 +235,8 @@ describe.skipIf(process.platform === 'win32')('forge-github plugin status querie
     const seen = new Set<ChangeRequestKey>()
 
     for (const ref of Array.from({ length: count }, (_, index) => pull(index + 1))) {
-      if (level === 'brief') context.forge.watchBrief(ref, update => void ('brief' in update && seen.add(update.key)))
-      else context.forge.watch(ref, update => void ('snapshot' in update && seen.add(update.key)))
+      if (level === 'brief') context.forge.status.watchBrief(ref, update => void ('brief' in update && seen.add(update.key)))
+      else context.forge.status.watch(ref, update => void ('snapshot' in update && seen.add(update.key)))
     }
 
     await vi.waitFor(() => { expect(seen.size).toBe(count) }, { timeout: 10_000 })
@@ -193,7 +254,7 @@ describe.skipIf(process.platform === 'win32')('forge-github plugin status querie
     const outcomes = new Map<number, string>()
 
     for (const number of [1, 2, 3, 4]) {
-      context.forge.watch(pull(number), (update) => { outcomes.set(number, 'failure' in update ? update.failure.code : 'snapshot') })
+      context.forge.status.watch(pull(number), (update) => { outcomes.set(number, 'failure' in update ? update.failure.code : 'snapshot') })
     }
 
     await vi.waitFor(() => { expect(outcomes.size).toBe(4) }, { timeout: 30_000 })

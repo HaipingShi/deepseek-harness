@@ -6,9 +6,9 @@ import { afterEach, describe, expect, it } from 'vitest'
 import { Context } from '@deepseek-ai/cordis'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import AgentLoop from '@deepseek-ai/dsh-agent-loop'
-import { mountAgentLoopTestDependencies } from '@deepseek-ai/dsh-agent-loop-testkit'
+import { createTestAgent, mountAgentLoopTestDependencies } from '@deepseek-ai/dsh-agent-loop-testkit'
 import { createUserMessage, LlmAdapter } from '@deepseek-ai/dsh-llm'
-import { SessionId } from '@deepseek-ai/dsh-session'
+import { SessionEvent, SessionId } from '@deepseek-ai/dsh-session'
 import * as JsonlSessionPersistence from '@deepseek-ai/dsh-session-persistence-jsonl'
 import * as McpClient from '@deepseek-ai/dsh-mcp-client'
 import type { Config } from '@deepseek-ai/dsh-mcp-client'
@@ -93,12 +93,12 @@ describe('mcp-client: bridged tools survive a resume under one composition', () 
       textResponse('done'),
     ])
     ctx = await mountComposition(root, firstAdapter)
-    const first = await ctx.agentLoop.create(SessionId(`session-${SESSION_ID}`), { provider: 'mock', model: 'mock' })
+    const first = await createTestAgent(ctx, SessionId(`session-${SESSION_ID}`), { provider: 'mock', model: 'mock' })
     first.followup(createUserMessage({ content: [{ type: 'text', text: 'greet via mcp' }], source: { kind: 'user' } }))
     await waitForIdle(ctx, first)
 
     expect(requestedTools(firstAdapter, 0)).toContain('mcp__fixture__greet')
-    const greetResult = first.session.snapshotEvents().findLast(e => e.type === 'tool/result')
+    const greetResult = first.session.snapshotEvents().findLast((e): e is SessionEvent<'tool/result'> => e.type === 'tool/result')
     expect(JSON.stringify(greetResult?.data)).toContain('Hello, resume-proof!')
     await ctx.fiber.dispose()
     ctx = undefined
@@ -112,10 +112,7 @@ describe('mcp-client: bridged tools survive a resume under one composition', () 
       textResponse('resumed done'),
     ])
     ctx = await mountComposition(root, secondAdapter)
-    const resumedHandle = await ctx.agentLoop.resume(ctx, {
-      resumeSessionId: SessionId(`session-${SESSION_ID}`),
-      agentOptions: { provider: 'mock', model: 'mock' },
-    })
+    const resumedHandle = await ctx.agents.resume({ resumeSessionId: SessionId(`session-${SESSION_ID}`) })
     const resumed = resumedHandle.agent
     resumed.followup(createUserMessage({ content: [{ type: 'text', text: 'greet again via mcp' }], source: { kind: 'user' } }))
     await waitForIdle(ctx, resumed)

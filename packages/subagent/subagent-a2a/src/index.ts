@@ -53,7 +53,10 @@ export interface Config {
 
 export const Config: z<Config> = z.object({
   providerName: z.string().default('a2a'),
-  agentUrl: z.string().required(),
+  agentUrl: z.transform(z.string().required(), (value) => {
+    assertAgentUrl(value)
+    return value
+  }),
   agentCardPath: z.string().default('/.well-known/agent-card.json'),
   allowedOrigins: z.array(z.string()).default([]),
   headers: z.dict(z.string()).default({}),

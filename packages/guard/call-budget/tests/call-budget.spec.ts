@@ -9,7 +9,7 @@ import { defineContentToolFixture } from '@deepseek-ai/dsh-tool-testkit'
 import type { Config } from '@deepseek-ai/dsh-call-budget'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import AgentLoop from '@deepseek-ai/dsh-agent-loop'
-import { mountAgentLoopTestDependencies } from '@deepseek-ai/dsh-agent-loop-testkit'
+import { createTestAgent, mountAgentLoopTestDependencies } from '@deepseek-ai/dsh-agent-loop-testkit'
 import { PtcRuntime } from '@deepseek-ai/dsh-ptc-runtime'
 import type { PtcRunRequest, PtcRunResult } from '@deepseek-ai/dsh-ptc-runtime'
 import * as ToolCallBudget from '@deepseek-ai/dsh-call-budget'
@@ -74,7 +74,7 @@ function waitForIdle(ctx: Context, agent: Agent): Promise<void> {
 /** Create an agent and run one user turn from `script`. */
 async function runUserTurn(ctx: Context, id: string, adapter: MockAdapter, prompt: string): Promise<Agent> {
   ctx.llm.registerAdapter(['mock'], adapter)
-  const agent = await ctx.agentLoop.create(SessionId(id), { provider: 'mock', model: 'mock' })
+  const agent = await createTestAgent(ctx, SessionId(id), { provider: 'mock', model: 'mock' })
   agent.followup(createUserMessage({ content: [{ type: 'text', text: prompt }], source: { kind: 'user' } }))
   await waitForIdle(ctx, agent)
   return agent
@@ -323,13 +323,13 @@ describe('budget windows', () => {
     ctx.llm.registerAdapter(['mock'], adapter)
 
     // Agent 1 spins until its budget stops the turn.
-    const stopped = await ctx.agentLoop.create(SessionId('stopper'), { provider: 'mock', model: 'mock' })
+    const stopped = await createTestAgent(ctx, SessionId('stopper'), { provider: 'mock', model: 'mock' })
     stopped.followup(createUserMessage({ content: [{ type: 'text', text: 'spin' }], source: { kind: 'user' } }))
     await waitForIdle(ctx, stopped)
     expect(lastTurnEnd(stopped)).toMatchObject({ reason: { kind: 'aborted', reason: { kind: 'hook' } } })
 
     // Agent 2 (same guard instance, separate window) works unaffected.
-    const healthy = await ctx.agentLoop.create(SessionId('healthy'), { provider: 'mock', model: 'mock' })
+    const healthy = await createTestAgent(ctx, SessionId('healthy'), { provider: 'mock', model: 'mock' })
     healthy.followup(createUserMessage({ content: [{ type: 'text', text: 'normal work' }], source: { kind: 'user' } }))
     await waitForIdle(ctx, healthy)
     expect(lastTurnEnd(healthy)).toMatchObject({ reason: { kind: 'completed' } })

@@ -7,7 +7,7 @@ import { createUserTextFixture } from './user-text-component-fixture.client.tsx'
 import { registerComposerKeymap } from '../src/client/input/editor/keymap.ts'
 import { createSnapshotStore } from '@deepseek-ai/dsh-client-store'
 import { describe, expect, it, onTestFinished, vi } from 'vitest'
-import type { CommandContribution, CommandUiContract } from '@deepseek-ai/dsh-client-ui-commands/client'
+import type { CommandContribution, CommandUi } from '@deepseek-ai/dsh-client-commands/client'
 import type { SessionRequestId } from '@deepseek-ai/dsh-api-session-controller/types'
 import type { ISession, SessionReference } from '@deepseek-ai/dsh-api-session-controller/client'
 import { LocaleRuntime } from '@deepseek-ai/dsh-client-locale/client'
@@ -27,11 +27,11 @@ import { createConversationStore } from '../src/client/stores.ts'
 import type { SessionInputShell } from '../src/client/input/facade.ts'
 import { RemoteError } from '@deepseek-ai/dsh-client-test-runtime'
 import { SessionSeq } from '@deepseek-ai/dsh-session/types'
-import { createUserMessage } from '@deepseek-ai/dsh-llm'
+import { createUserMessage } from '@deepseek-ai/dsh-llm/src/message.ts'
 import type { InboxWireState } from '@deepseek-ai/dsh-agent/types'
 import { continuationTurn } from './continuation-fixture.ts'
 
-declare module '@deepseek-ai/dsh-client-ui-slots' {
+declare module '@deepseek-ai/dsh-client-ui-slots/client' {
   interface SlotMap {
     'quote-probe': { kind: 'single'; scope: 'session' }
   }
@@ -49,6 +49,7 @@ function sessionFakeFor() {
     loadOlder: vi.fn<ISession['loadOlder']>(() => Promise.resolve()),
     prompt: vi.fn<ISession['prompt']>(() => Promise.resolve({ ok: true, value: { accepted: true } })),
     cancel: vi.fn<ISession['cancel']>(() => Promise.resolve({ ok: true, value: { accepted: true } })),
+    resumeQueue: vi.fn<ISession['resumeQueue']>(() => Promise.resolve({ ok: true, value: { accepted: true } })),
   } satisfies SessionBehaviorOverrides
 }
 
@@ -172,6 +173,15 @@ async function bench(renderQuote = false) {
 }
 
 describe('Conversation inject API', () => {
+  it('forwards composer resumeQueue to the scoped session and omits it without a session', async () => {
+    const b = await bench()
+    onTestFinished(() => b.runtime.dispose())
+    expect(b.composerApi(undefined).resumeQueue).toBeUndefined()
+    const composer = b.composerApi(ROOT)
+    await composer.resumeQueue!()
+    expect(b.sessionFake.resumeQueue).toHaveBeenCalledOnce()
+  })
+
   it.each(['zh', 'en'])('submits empty continuation input in the %s locale', async (locale) => {
     const b = await bench()
     onTestFinished(() => b.runtime.dispose())
@@ -311,7 +321,7 @@ describe('Conversation inject API', () => {
         contributions.set(contribution.name, contribution)
         return () => { contributions.delete(contribution.name) }
       },
-    } satisfies Pick<CommandUiContract, 'register'>
+    } satisfies Pick<CommandUi, 'register'>
     b.runtime.ctx.provide('commandUi', registry)
     await vi.waitFor(() => { expect(contributions.has('file')).toBe(true) })
     const file = contributions.get('file')!
@@ -364,7 +374,7 @@ describe('Conversation inject API', () => {
     expect(source.getSnapshot()).toBeUndefined()
     const removeDefinition = b.runtime.ctx.uiConversation.views.register({
       target: 'trajectory',
-      toolCallFocus: callId => `tool:${callId}`,
+      accepts: ['tool-call'],
       create: () => ({ empty: null, replace: () => null, apply: () => null }),
     })
     expect(source.getSnapshot()).toBeUndefined()
@@ -376,7 +386,7 @@ describe('Conversation inject API', () => {
     expect(inspect).toBeTypeOf('function')
     expect(source.getSnapshot()).toBe(inspect)
     inspect('call-1')
-    expect(body.instance.store.getSnapshot().viewRequest).toEqual({ view: 'trajectory', focus: 'tool:call-1' })
+    expect(body.instance.store.getSnapshot().viewRequest).toEqual({ view: 'trajectory', focus: { kind: 'tool-call', callId: 'call-1' } })
     await b.runtime.ctx.configForms.developerTools.setEnabled(false)
     expect(source.getSnapshot()).toBeUndefined()
     await b.runtime.ctx.configForms.developerTools.setEnabled(true)
@@ -385,7 +395,7 @@ describe('Conversation inject API', () => {
     // it must leave a third-party View's inspection capability reachable.
     const removePipelineDefinition = b.runtime.ctx.uiConversation.views.register({
       target: 'pipeline',
-      toolCallFocus: callId => `stage:${callId}`,
+      accepts: ['tool-call'],
       create: () => ({ empty: null, replace: () => null, apply: () => null }),
     })
     const removePipelineView = b.slots.register(
@@ -397,7 +407,7 @@ describe('Conversation inject API', () => {
     const pipelineInspect = source.getSnapshot()!
     expect(pipelineInspect).toBeTypeOf('function')
     pipelineInspect('call-2')
-    expect(body.instance.store.getSnapshot().viewRequest).toEqual({ view: 'pipeline', focus: 'stage:call-2' })
+    expect(body.instance.store.getSnapshot().viewRequest).toEqual({ view: 'pipeline', focus: { kind: 'tool-call', callId: 'call-2' } })
     await b.runtime.ctx.configForms.developerTools.setEnabled(true)
     removePipelineView()
     removePipelineDefinition()
@@ -407,12 +417,38 @@ describe('Conversation inject API', () => {
     await b.runtime.flush()
     expect(source.getSnapshot()).toBeUndefined()
     inspect('stale-call')
-    expect(body.instance.store.getSnapshot().viewRequest?.focus).not.toBe('tool:stale-call')
+    expect(body.instance.store.getSnapshot().viewRequest?.focus).not.toEqual({ kind: 'tool-call', callId: 'stale-call' })
     expect(changed).toHaveBeenCalled()
     unsubscribe()
     changed.mockClear()
     removeDefinition()
     expect(changed).not.toHaveBeenCalled()
+    await b.runtime.dispose()
+  })
+
+  it('offers request inspection independently of tool-call inspection', async () => {
+    const b = await bench()
+    const body = b.conversationApi(ROOT)
+    const source = body.injected.hooks.inspectRequest
+    expect(source.getSnapshot()).toBeUndefined()
+    const removeDefinition = b.runtime.ctx.uiConversation.views.register({
+      target: 'trajectory',
+      accepts: ['request'],
+      create: () => ({ empty: null, replace: () => null, apply: () => null }),
+    })
+    expect(source.getSnapshot()).toBeUndefined()
+    const removeView = b.slots.register(
+      { name: 'conversation.view', id: 'trajectory' }, (() => null) as never,
+    )
+    await b.runtime.flush()
+    const inspect = source.getSnapshot()
+    expect(inspect).toBeTypeOf('function')
+    inspect?.(3, 2)
+    expect(body.instance.store.getSnapshot().viewRequest).toEqual({ view: 'trajectory', focus: { kind: 'request', turn: 3, step: 2 } })
+    // A tool-call-only target does not answer request inspection.
+    expect(body.injected.hooks.inspectCall.getSnapshot()).toBeUndefined()
+    removeView()
+    removeDefinition()
     await b.runtime.dispose()
   })
 
@@ -428,15 +464,25 @@ describe('Conversation inject API', () => {
       { name: 'conversation.view', id: 'trajectory', order: 10 },
       (() => null) as never,
     )
-    await Promise.resolve()
+    const removeDefinition = b.runtime.ctx.uiConversation.views.register({
+      target: 'trajectory',
+      accepts: ['tool-call'],
+      create: () => ({ empty: null, replace: () => null, apply: () => null }),
+    })
+    await b.runtime.flush()
     activate.mockClear()
 
     const body = b.conversationApi(ROOT)
-    body.injected.openView('trajectory', 'call-1')
+    // A focus kind the target does not accept neither selects it nor queues a request.
+    const before = body.instance.store.getSnapshot()
+    body.injected.openView('trajectory', { kind: 'request', turn: 1, step: 1 })
+    expect(body.instance.store.getSnapshot()).toBe(before)
+    expect(before.viewRequest).toBeNull()
+    body.injected.openView('trajectory', { kind: 'tool-call', callId: 'call-1' })
     expect(activate).toHaveBeenLastCalledWith('trajectory')
     expect(body.instance.store.getSnapshot()).toMatchObject({
       view: 'trajectory',
-      viewRequest: { view: 'trajectory', focus: 'call-1' },
+      viewRequest: { view: 'trajectory', focus: { kind: 'tool-call', callId: 'call-1' } },
     })
 
     const header = b.headerApi(ROOT)
@@ -447,9 +493,10 @@ describe('Conversation inject API', () => {
     removeTrajectory()
     await b.runtime.flush()
     activate.mockClear()
-    body.injected.openView('trajectory', 'hidden-call')
+    body.injected.openView('trajectory', { kind: 'tool-call', callId: 'hidden-call' })
     expect(activate).not.toHaveBeenCalled()
     expect(body.instance.store.getSnapshot().view).toBe('chat')
+    removeDefinition()
     removeChat()
     await b.runtime.dispose()
   })

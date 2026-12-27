@@ -6,3 +6,5 @@ recording: authored
 header:
   class: call-budget-stop
   pin: true
+  systemPromptSource: text-turn
+  toolSchemasSource: text-turn

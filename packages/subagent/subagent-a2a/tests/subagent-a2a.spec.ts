@@ -23,11 +23,9 @@ import {
 } from '@a2a-js/sdk/server/express'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import { SessionId } from '@deepseek-ai/dsh-session'
-import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
 import SubagentRuntime from '@deepseek-ai/dsh-subagent'
 import AgentLoop from '@deepseek-ai/dsh-agent-loop'
-import { mountAgentLoopTestDependencies } from '@deepseek-ai/dsh-agent-loop-testkit'
-import { mountWorkingDirectoryFixture } from '../../subagent/tests/working-directory-fixture.ts'
+import { createTestAgent, mountAgentLoopTestDependencies } from '@deepseek-ai/dsh-agent-loop-testkit'
 import { MockAdapter, textResponse } from '../../../core/agent-loop/tests/mock-adapter.ts'
 import * as a2a from '../src/index.ts'
 
@@ -151,7 +149,7 @@ async function setup(agentUrl: string, headers: Record<string, string> = {}): Pr
     headers,
   })
   ctx.llm.registerAdapter(['mock'], new MockAdapter([textResponse('parent idle')]))
-  const parent = await ctx.agentLoop.create(SessionId('parent'), { provider: 'mock', model: 'mock' })
+  const parent = await createTestAgent(ctx, SessionId('parent'), { provider: 'mock', model: 'mock' })
   return { ctx, parent }
 }
 
@@ -226,22 +224,25 @@ describe('A2A provider through the official SDK', () => {
       parent,
       signal: new AbortController().signal,
       delivery: 'caller',
-    })).rejects.toThrow('accepts text prompt blocks only')
+    })).rejects.toThrow('accepts text prompt blocks only; received reasoning')
     await ctx.fiber.dispose()
 
     const unsafe = new Context()
-    await unsafe.plugin(SessionProjectionRegistry)
-    await mountWorkingDirectoryFixture(unsafe)
+    await mountAgentLoopTestDependencies(unsafe, { workingDirectory: true })
+    await unsafe.plugin(AgentLoop, { agents: [] })
     await unsafe.plugin(SubagentRuntime)
-    await expect(unsafe.plugin(a2a, {
+    expect(unsafe.subagents.getProvider('a2a')).toBeUndefined()
+    // The mount settles however cordis contains the load failure; the loud
+    // contract is that the provider never registers.
+    await Promise.resolve(unsafe.plugin(a2a, {
       providerName: 'a2a',
       agentUrl: 'http://example.com',
       agentCardPath: '/.well-known/agent-card.json',
       allowedOrigins: [],
       headers: {},
-    })).rejects.toThrow(
-      'must use HTTPS, except for a loopback HTTP endpoint',
-    )
+    })).catch(() => undefined)
+    await new Promise(resolveSettle => setTimeout(resolveSettle, 0))
+    expect(unsafe.subagents.getProvider('a2a')).toBeUndefined()
     await unsafe.fiber.dispose()
   })
 

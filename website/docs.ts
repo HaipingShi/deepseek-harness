@@ -131,12 +131,20 @@ const homeAndGuide = pairedPages([
     order: 2,
   },
   {
+    source: 'docs/user/guide/deepseek-chat-import.md',
+    route: 'guide/deepseek-chat-import.md',
+    label: { root: '导入 DeepSeek 对话', en: 'Import DeepSeek chats' },
+    sidebar: { root: 'zh-guide', en: 'en-guide' },
+    section: { root: '入门', en: 'Guide' },
+    order: 3,
+  },
+  {
     source: 'docs/user/guide/network-proxy.md',
     route: 'guide/network-proxy.md',
     label: { root: '网络代理', en: 'Network proxy' },
     sidebar: { root: 'zh-guide', en: 'en-guide' },
     section: { root: '入门', en: 'Guide' },
-    order: 3,
+    order: 4,
   },
   {
     source: 'docs/user/guide/public-deployments.md',
@@ -144,7 +152,7 @@ const homeAndGuide = pairedPages([
     label: { root: '公开部署', en: 'Public deployments' },
     sidebar: { root: 'zh-guide', en: 'en-guide' },
     section: { root: '入门', en: 'Guide' },
-    order: 4,
+    order: 5,
   },
   {
     source: 'docs/user/guide/desktop-uninstall-cleanup.md',
@@ -152,7 +160,7 @@ const homeAndGuide = pairedPages([
     label: { root: '卸载 DSH 桌面端', en: 'Uninstall DSH Desktop' },
     sidebar: { root: 'zh-guide', en: 'en-guide' },
     section: { root: '入门', en: 'Guide' },
-    order: 5,
+    order: 6,
   },
   {
     source: 'docs/user/guide/python-sdk.md',
@@ -187,12 +195,20 @@ const homeAndGuide = pairedPages([
     order: 3,
   },
   {
+    source: 'docs/user/guide/computer-use.md',
+    route: 'guide/computer-use.md',
+    label: { root: '自动电脑操作', en: 'Computer use' },
+    sidebar: { root: 'zh-guide', en: 'en-guide' },
+    section: { root: '自动化', en: 'Automation' },
+    order: 4,
+  },
+  {
     source: 'docs/user/guide/plugin-market.md',
     route: 'guide/plugin-market.md',
     label: { root: '插件索引', en: 'Plugin indexes' },
     sidebar: { root: 'zh-guide', en: 'en-guide' },
     section: { root: '集成', en: 'Integrations' },
-    order: 2,
+    order: 3,
   },
   {
     source: 'docs/user/guide/mcp-memory.md',
@@ -203,12 +219,20 @@ const homeAndGuide = pairedPages([
     order: 1,
   },
   {
+    source: 'docs/user/guide/computer-use-mcp.md',
+    route: 'guide/computer-use-mcp.md',
+    label: { root: '自动电脑操作 MCP', en: 'Computer use MCP' },
+    sidebar: { root: 'zh-guide', en: 'en-guide' },
+    section: { root: '集成', en: 'Integrations' },
+    order: 2,
+  },
+  {
     source: 'docs/user/guide/mcp-runtime.md',
     route: 'guide/mcp-runtime.md',
     label: { root: 'ToolHive MCP 运行时', en: 'ToolHive MCP runtime' },
     sidebar: { root: 'zh-guide', en: 'en-guide' },
     section: { root: '集成', en: 'Integrations' },
-    order: 3,
+    order: 4,
   },
   {
     source: 'docs/user/guide/mcp-browser.md',
@@ -216,7 +240,7 @@ const homeAndGuide = pairedPages([
     label: { root: 'Playwright MCP 浏览器', en: 'Playwright MCP browser' },
     sidebar: { root: 'zh-guide', en: 'en-guide' },
     section: { root: '集成', en: 'Integrations' },
-    order: 4,
+    order: 5,
   },
   {
     source: 'docs/user/guide/external-evaluation.md',
@@ -224,7 +248,7 @@ const homeAndGuide = pairedPages([
     label: { root: '外部评测', en: 'External evaluation' },
     sidebar: { root: 'zh-guide', en: 'en-guide' },
     section: { root: '集成', en: 'Integrations' },
-    order: 5,
+    order: 6,
   },
   {
     source: 'docs/user/guide/a2a-delegation.md',
@@ -232,7 +256,7 @@ const homeAndGuide = pairedPages([
     label: { root: 'A2A 委派', en: 'A2A delegation' },
     sidebar: { root: 'zh-guide', en: 'en-guide' },
     section: { root: '集成', en: 'Integrations' },
-    order: 6,
+    order: 7,
   },
   {
     source: 'docs/user/guide/microsandbox-mcp.md',
@@ -240,7 +264,7 @@ const homeAndGuide = pairedPages([
     label: { root: 'Microsandbox 微虚拟机', en: 'Microsandbox microVMs' },
     sidebar: { root: 'zh-guide', en: 'en-guide' },
     section: { root: '集成', en: 'Integrations' },
-    order: 7,
+    order: 8,
   },
   {
     source: 'docs/user/guide/temporal-orchestration.md',
@@ -248,7 +272,7 @@ const homeAndGuide = pairedPages([
     label: { root: 'Temporal 持久编排', en: 'Temporal orchestration' },
     sidebar: { root: 'zh-guide', en: 'en-guide' },
     section: { root: '集成', en: 'Integrations' },
-    order: 8,
+    order: 9,
   },
 ])
 
@@ -384,6 +408,7 @@ const subsystemGroups = [
   ['会话与持久化', 'Sessions and persistence', [
     ['session.md', '会话', 'Sessions'],
     ['session-query.md', '会话查询', 'Session query'],
+    ['session-search.md', '会话搜索', 'Session search'],
     ['session-reference.md', '会话引用', 'Session references'],
     ['session-title.md', '会话标题', 'Session titles'],
     ['session-projection.md', '会话投影', 'Session projections'],
@@ -407,8 +432,8 @@ const subsystemGroups = [
     ['lsp.md', 'LSP 导航', 'LSP navigation'],
     ['ptc-runtime.md', 'PTC 运行时', 'PTC runtime'],
     ['web.md', 'Web 访问', 'Web access'],
+    ['computer-use.md', '自动电脑操作', 'Computer use'],
     ['skills.md', '技能', 'Skills'],
-    ['workflow.md', '工作流', 'Workflows'],
     ['subagent.md', '子智能体', 'Subagents'],
   ]],
   ['策略与交互', 'Policy and interaction', [
