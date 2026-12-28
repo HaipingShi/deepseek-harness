@@ -557,6 +557,7 @@ export type Config = LocalConfig
 
 ## `@deepseek-ai/dsh-call-budget`
 
+- `inject`: `tools`
 - `source`: [`packages/guard/call-budget/src/index.ts`](../packages/guard/call-budget/src/index.ts)
 
 ```ts config-catalog

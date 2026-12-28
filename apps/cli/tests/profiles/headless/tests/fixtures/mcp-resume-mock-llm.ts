@@ -1,4 +1,7 @@
+/** Script one greeting per process on a shared, persisted headless Session. */
 import type { Context } from '@deepseek-ai/cordis'
+import type { AgentHandle } from '@deepseek-ai/dsh-agent'
+import { SessionId } from '@deepseek-ai/dsh-session'
 import {
   ToolCallId,
   LlmAdapter,
@@ -6,14 +9,6 @@ import {
   type LlmResolvedModelInfo,
   type StreamChunk,
 } from '@deepseek-ai/dsh-llm'
-
-/**
- * Keyless two-process MCP resume adapter. `MCP_PHASE` selects the scripted
- * turn: phase `a` (process A) and phase `b` (process B) each issue one
- * `mcp__fixture__greet` call — naming a phase-distinct target — and then a
- * final text answer, so each persisted log proves its own real tools/call
- * round trip.
- */
 
 const phase = process.env.MCP_PHASE === 'b' ? 'b' : 'a'
 const greetName = phase === 'b' ? 'second-process' : 'first-process'
@@ -44,10 +39,23 @@ class McpResumeMockAdapter extends LlmAdapter {
   }
 }
 
+/** Headless MCP resume fixture. */
 export const name = 'mcp-resume-mock-llm'
-export const inject = ['llm']
+/** Publish the Agent only after the factory and the shared store are ready. */
+export const inject = ['llm', 'agents', 'agentLoop', 'sessionPersistence']
 
-/** Register the keyless `mcp-resume-mock` adapter. */
-export function apply(ctx: Context): void {
+/**
+ * Start a new Session in process A and reopen the same Session in process B.
+ * @param ctx - fixture plugin context owning the adapter and Agent.
+ * @param config - workspace shared by both processes.
+ * @returns after the Agent is published.
+ */
+export async function apply(ctx: Context, config: { cwd: string }): Promise<void> {
   ctx.llm.registerAdapter(['mcp-resume-mock'], new McpResumeMockAdapter())
+  const sessionId = SessionId('mcp-resume-process-a')
+  const agentOptions = { provider: 'mcp-resume-mock', model: 'mcp-resume-mock' }
+  let handle: AgentHandle
+  if (phase === 'b') handle = await ctx.agents.resume({ resumeSessionId: sessionId, agentOptions })
+  else handle = await ctx.agents.create({ sessionId, agentOptions, meta: { cwd: config.cwd } })
+  ctx.effect(() => () => handle.dispose(), 'mcp-resume-mock-llm.agent')
 }

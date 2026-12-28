@@ -6,113 +6,21 @@
 
 import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
-import { afterEach, describe, expect, it } from 'vitest'
-import type { Context } from '@deepseek-ai/cordis'
-import type { PatchOptions } from '@deepseek-ai/cordis-plugin-include'
-import { boot, loadOverlayPatches } from '@deepseek-ai/dsh-app-boot'
-import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
-import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
-import ToolRuntime from '@deepseek-ai/dsh-tools'
-import * as McpClient from '@deepseek-ai/dsh-mcp-client/src/index.ts'
-import { startHttpMcpFixture, type HttpMcpFixture } from '../../../packages/mcp/mcp-client/tests/http-fixture.ts'
-
-interface InsertedRow {
-  id?: string
-  name?: string
-  config?: Record<string, unknown>
-}
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { discoverMcpTools, mcpDiagnostic, mcpEntry, useHttpMcpFixture } from './mcp-overlay.ts'
 
 const root = resolve(import.meta.dirname, '../../..')
 const toolHiveOverlay = resolve(root, 'apps/cli/config/examples/mcp-runtime/toolhive.cordis.yml')
 const playwrightOverlay = resolve(root, 'apps/cli/config/examples/mcp-browser/playwright.cordis.yml')
 const microsandboxOverlay = resolve(root, 'apps/cli/config/examples/mcp-sandbox/microsandbox.cordis.yml')
-const baseConfig = resolve(import.meta.dirname, 'fixtures/community-mcp-base.cordis.yml')
-const fixtureServer = resolve(root, 'packages/mcp/mcp-client/tests/fixture-server.ts')
-const liveContexts = new Set<Context>()
-const fixtures = new Set<HttpMcpFixture>()
-const originalToolHiveUrl = process.env.DSH_TOOLHIVE_MCP_URL
-const originalPlaywrightAllowedOrigins = process.env.DSH_PLAYWRIGHT_ALLOWED_ORIGINS
-const originalMicrosandboxHostPaths = process.env.DSH_MICROSANDBOX_HOST_PATHS
 
-afterEach(async () => {
-  await Promise.all([...liveContexts].map(async ctx => ctx.fiber.dispose()))
-  await Promise.all([...fixtures].map(async fixture => fixture.close()))
-  liveContexts.clear()
-  fixtures.clear()
-  if (originalToolHiveUrl === undefined) delete process.env.DSH_TOOLHIVE_MCP_URL
-  else process.env.DSH_TOOLHIVE_MCP_URL = originalToolHiveUrl
-  if (originalPlaywrightAllowedOrigins === undefined) delete process.env.DSH_PLAYWRIGHT_ALLOWED_ORIGINS
-  else process.env.DSH_PLAYWRIGHT_ALLOWED_ORIGINS = originalPlaywrightAllowedOrigins
-  if (originalMicrosandboxHostPaths === undefined) delete process.env.DSH_MICROSANDBOX_HOST_PATHS
-  else process.env.DSH_MICROSANDBOX_HOST_PATHS = originalMicrosandboxHostPaths
-})
-
-function insertedRow(patches: PatchOptions[]): InsertedRow {
-  expect(patches).toHaveLength(1)
-  const insert = patches[0]?.insert
-  expect(insert).toHaveLength(1)
-  return insert?.[0] as InsertedRow
-}
-
-async function waitForTool(ctx: Context, name: string): Promise<void> {
-  const deadline = Date.now() + 10_000
-  while (!ctx.tools?.getAll().some(tool => tool.name === name)) {
-    if (Date.now() >= deadline) throw new Error(`timed out waiting for ${name}`)
-    await new Promise(resolveWait => setTimeout(resolveWait, 25))
-  }
-}
-
-async function bootOverlay(file: string, override?: Record<string, unknown>): Promise<Context> {
-  const patches = loadOverlayPatches('community-mcp-config-test', file)
-  const row = insertedRow(patches)
-  row.name = 'cordis:community-mcp-test-client'
-  if (override) {
-    if (!row.id) throw new Error(`overlay ${file} inserted a row without an id`)
-    patches.push({
-      id: row.id,
-      config: override,
-    })
-  }
-  const ctx = await boot(
-    'community-mcp-config-test',
-    baseConfig,
-    patches,
-    (ctx) => {
-      liveContexts.add(ctx)
-      ctx.loader.builtins['community-mcp-test-session-projection'] = SessionProjectionRegistry
-      ctx.loader.builtins['community-mcp-test-system-prompt'] = SystemPrompt
-      ctx.loader.builtins['community-mcp-test-tools'] = ToolRuntime
-      ctx.loader.builtins['community-mcp-test-client'] = McpClient
-    },
-  )
-  return ctx
-}
-
-/** Boot one overlay, capture stderr startup diagnostics, and dispose the tree.
- * @param file - overlay path handed to {@link bootOverlay}.
- * @returns every stderr chunk written while the composition started.
- */
-async function bootOverlayDiagnostic(file: string): Promise<string> {
-  const chunks: string[] = []
-  const originalWrite = process.stderr.write.bind(process.stderr)
-  process.stderr.write = (chunk: Uint8Array | string): boolean => {
-    chunks.push(typeof chunk === 'string' ? chunk : new TextDecoder().decode(chunk))
-    return originalWrite(chunk)
-  }
-  try {
-    const ctx = await bootOverlay(file)
-    await ctx.fiber.dispose()
-  } finally {
-    process.stderr.write = originalWrite
-  }
-  return chunks.join('')
-}
+afterEach(() => { vi.unstubAllEnvs() })
 
 describe('ToolHive MCP example overlay', () => {
   it('pins the reviewed ToolHive contract and fails loud at startup', () => {
-    process.env.DSH_TOOLHIVE_MCP_URL = 'http://127.0.0.1:43123/mcp'
+    vi.stubEnv('DSH_TOOLHIVE_MCP_URL', 'http://127.0.0.1:43123/mcp')
     const source = readFileSync(toolHiveOverlay, 'utf8')
-    const row = insertedRow(loadOverlayPatches('community-mcp-config-test', toolHiveOverlay))
+    const row = mcpEntry(toolHiveOverlay)
 
     expect(source.split('\n', 1)[0]).toContain('v0.46.0')
     expect(row.id).toBe('mcp-toolhive')
@@ -128,27 +36,22 @@ describe('ToolHive MCP example overlay', () => {
   })
 
   it('reports an unset ToolHive endpoint as an inactive entry without connecting', async () => {
-    delete process.env.DSH_TOOLHIVE_MCP_URL
-    const diagnostic = await bootOverlayDiagnostic(toolHiveOverlay)
-    expect(diagnostic).toContain('mcp-toolhive')
-    expect(diagnostic).toContain('did not activate')
+    vi.stubEnv('DSH_TOOLHIVE_MCP_URL', undefined)
+    const diagnostic = await mcpDiagnostic(toolHiveOverlay)
+    expect(diagnostic).toContain('mcp-toolhive (cordis:mcp-test-client): ValidationError: invalid config')
   })
 
   it('loads through the real Loader and discovers a keyless HTTP fixture tool', async () => {
-    const fixture = await startHttpMcpFixture()
-    fixtures.add(fixture)
-    process.env.DSH_TOOLHIVE_MCP_URL = fixture.url
-
-    const ctx = await bootOverlay(toolHiveOverlay)
-    await waitForTool(ctx, 'mcp__toolhive__ping')
+    await useHttpMcpFixture('DSH_TOOLHIVE_MCP_URL')
+    await expect(discoverMcpTools(toolHiveOverlay)).resolves.toContain('mcp__toolhive__ping')
   }, 15_000)
 })
 
 describe('Playwright MCP browser example overlay', () => {
   it('pins an isolated browser process with an explicit origin allowlist', () => {
-    process.env.DSH_PLAYWRIGHT_ALLOWED_ORIGINS = 'https://example.com'
+    vi.stubEnv('DSH_PLAYWRIGHT_ALLOWED_ORIGINS', 'https://example.com')
     const source = readFileSync(playwrightOverlay, 'utf8')
-    const row = insertedRow(loadOverlayPatches('community-mcp-config-test', playwrightOverlay))
+    const row = mcpEntry(playwrightOverlay)
 
     expect(source.split('\n', 1)[0]).toContain('@playwright/mcp 0.0.79')
     expect(row.id).toBe('mcp-playwright')
@@ -174,32 +77,22 @@ describe('Playwright MCP browser example overlay', () => {
   })
 
   it('reports an unset browser origin allowlist as an inactive entry without starting Playwright', async () => {
-    delete process.env.DSH_PLAYWRIGHT_ALLOWED_ORIGINS
-    const diagnostic = await bootOverlayDiagnostic(playwrightOverlay)
-    expect(diagnostic).toContain('mcp-playwright')
-    expect(diagnostic).toContain('did not activate')
+    vi.stubEnv('DSH_PLAYWRIGHT_ALLOWED_ORIGINS', undefined)
+    const diagnostic = await mcpDiagnostic(playwrightOverlay)
+    expect(diagnostic).toContain('mcp-playwright (cordis:mcp-test-client): ValidationError: invalid config')
   })
 
   it('loads through the real Loader and discovers a keyless stdio fixture tool', async () => {
-    process.env.DSH_PLAYWRIGHT_ALLOWED_ORIGINS = 'https://example.com'
-    const ctx = await bootOverlay(playwrightOverlay, {
-      serverName: 'playwright',
-      transport: 'stdio',
-      command: process.execPath,
-      args: [fixtureServer],
-      cwd: root,
-      env: {},
-      toolCallTimeoutMs: 5_000,
-    })
-    await waitForTool(ctx, 'mcp__playwright__greet')
+    vi.stubEnv('DSH_PLAYWRIGHT_ALLOWED_ORIGINS', 'https://example.com')
+    await expect(discoverMcpTools(playwrightOverlay, 'playwright')).resolves.toContain('mcp__playwright__greet')
   }, 15_000)
 })
 
 describe('Microsandbox MCP microVM example overlay', () => {
   it('pins a local backend with an explicit host-path allowlist', () => {
-    process.env.DSH_MICROSANDBOX_HOST_PATHS = root
+    vi.stubEnv('DSH_MICROSANDBOX_HOST_PATHS', root)
     const source = readFileSync(microsandboxOverlay, 'utf8')
-    const row = insertedRow(loadOverlayPatches('community-mcp-config-test', microsandboxOverlay))
+    const row = mcpEntry(microsandboxOverlay)
 
     expect(source.split('\n', 1)[0]).toContain('microsandbox-mcp 0.6.16')
     expect(row.id).toBe('mcp-microsandbox')
@@ -226,23 +119,13 @@ describe('Microsandbox MCP microVM example overlay', () => {
   })
 
   it('reports an unset host-path allowlist as an inactive entry without starting Microsandbox', async () => {
-    delete process.env.DSH_MICROSANDBOX_HOST_PATHS
-    const diagnostic = await bootOverlayDiagnostic(microsandboxOverlay)
-    expect(diagnostic).toContain('mcp-microsandbox')
-    expect(diagnostic).toContain('did not activate')
+    vi.stubEnv('DSH_MICROSANDBOX_HOST_PATHS', undefined)
+    const diagnostic = await mcpDiagnostic(microsandboxOverlay)
+    expect(diagnostic).toContain('mcp-microsandbox (cordis:mcp-test-client): ValidationError: invalid config')
   })
 
   it('loads through the real Loader and discovers a keyless stdio fixture tool', async () => {
-    process.env.DSH_MICROSANDBOX_HOST_PATHS = root
-    const ctx = await bootOverlay(microsandboxOverlay, {
-      serverName: 'microsandbox',
-      transport: 'stdio',
-      command: process.execPath,
-      args: [fixtureServer],
-      cwd: root,
-      env: {},
-      toolCallTimeoutMs: 5_000,
-    })
-    await waitForTool(ctx, 'mcp__microsandbox__greet')
+    vi.stubEnv('DSH_MICROSANDBOX_HOST_PATHS', root)
+    await expect(discoverMcpTools(microsandboxOverlay, 'microsandbox')).resolves.toContain('mcp__microsandbox__greet')
   }, 15_000)
 })

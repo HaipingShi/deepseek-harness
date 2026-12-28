@@ -1845,25 +1845,50 @@ describe('JsonlSessionPersistence: durability and crash semantics', () => {
     }
   })
 
+  it('rolls back a synced batch when closing the append file fails so a live retry writes it once', async () => {
+    const m = meta('append-close-retry')
+    await writeLog(ctx.sessionPersistence, m, oneTurnLog())
+    const path = rawLogPath(root, undefined, m.id)
+    const before = await readFile(path)
+    const handle = await ctx.sessionPersistence.open(m.id, 'write') as JsonlSessionHandle
+    const event: SessionEvent = { type: 'turn/start', seq: SessionSeq(6), time: 9, data: { turn: 2 } }
+    try {
+      const probe = await open(path, 'r')
+      const proto = Object.getPrototypeOf(probe) as Pick<FileHandle, 'sync'>
+      await probe.close()
+      const sync = proto.sync
+      vi.spyOn(proto, 'sync').mockImplementationOnce(async function (this: FileHandle) {
+        await sync.call(this)
+        const close = this.close.bind(this)
+        vi.spyOn(this, 'close').mockImplementationOnce(async () => {
+          await close()
+          throw new Error('simulated append close failure')
+        })
+      })
+      handle.enqueueLive(event, vi.fn())
+      await expect(handle.drainLive()).rejects.toThrow('simulated append close failure')
+      expect(await readFile(path)).toEqual(before)
+      await handle.drainLive()
+      expect((await handle.read()).events).toEqual([...oneTurnLog(), event])
+    } finally {
+      await handle.close()
+    }
+  })
+
+  async function failAppendAndRollback(path: string): Promise<void> {
+    const probe = await open(path, 'r')
+    const proto = Object.getPrototypeOf(probe) as Pick<FileHandle, 'sync' | 'truncate'>
+    await probe.close()
+    vi.spyOn(proto, 'sync').mockRejectedValueOnce(new Error('simulated append fsync failure'))
+    vi.spyOn(proto, 'truncate').mockRejectedValueOnce(new Error('simulated rollback failure'))
+  }
+
   it('reports both the append failure and a failed rollback', async () => {
     const m = meta('rollback-failure')
     await writeLog(ctx.sessionPersistence, m, oneTurnLog())
 
     const path = rawLogPath(root, undefined, m.id)
-    const probe = await (await import('node:fs/promises')).open(path, 'r')
-    const proto = Object.getPrototypeOf(probe) as { sync: () => Promise<void> }
-    await probe.close()
-    const realSync = proto.sync
-    let failed = false
-    const syncSpy = vi.spyOn(proto, 'sync').mockImplementation(async function (this: unknown) {
-      if (!failed) { failed = true; throw new Error('simulated append fsync failure') }
-      return realSync.call(this)
-    })
-    const backend = ctx.sessionPersistence as unknown as {
-      rollbackAppend: (path: string, size: number) => Promise<void>
-    }
-    const realRollback = backend.rollbackAppend.bind(backend)
-    backend.rollbackAppend = () => Promise.reject(new Error('simulated rollback failure'))
+    await failAppendAndRollback(path)
 
     try {
       await appendBatch(ctx.sessionPersistence, m.id, [
@@ -1878,9 +1903,6 @@ describe('JsonlSessionPersistence: durability and crash semantics', () => {
       expect(aggregate.errors).toHaveLength(2)
       expect(aggregate.errors[0]).toMatchObject({ message: 'simulated append fsync failure' })
       expect(aggregate.errors[1]).toMatchObject({ message: 'simulated rollback failure' })
-    } finally {
-      backend.rollbackAppend = realRollback
-      syncSpy.mockRestore()
     }
   })
 
@@ -1890,20 +1912,7 @@ describe('JsonlSessionPersistence: durability and crash semantics', () => {
     const path = rawLogPath(root, undefined, m.id)
     const sizeBefore = (await stat(path)).size
 
-    const probe = await (await import('node:fs/promises')).open(path, 'r')
-    const proto = Object.getPrototypeOf(probe) as { sync: () => Promise<void> }
-    await probe.close()
-    const realSync = proto.sync
-    let failed = false
-    const syncSpy = vi.spyOn(proto, 'sync').mockImplementation(async function (this: unknown) {
-      if (!failed) { failed = true; throw new Error('simulated append fsync failure') }
-      return realSync.call(this)
-    })
-    const backend = ctx.sessionPersistence as unknown as {
-      rollbackAppend: (path: string, size: number) => Promise<void>
-    }
-    const realRollback = backend.rollbackAppend.bind(backend)
-    backend.rollbackAppend = () => Promise.reject(new Error('simulated rollback failure'))
+    await failAppendAndRollback(path)
 
     const handle = await ctx.sessionPersistence.open(m.id, 'write')
     const turn2: SessionEvent[] = [
@@ -1913,14 +1922,15 @@ describe('JsonlSessionPersistence: durability and crash semantics', () => {
     try {
       // The append's fsync fails and the rollback fails too: the batch's
       // complete bytes stay past the pre-append size, in an unknown state.
-      await expect(handle.append(turn2)).rejects.toThrow(/failed to roll back append/)
+      const failure = await handle.append(turn2).catch((error: unknown) => error)
+      expect(failure).toBeInstanceOf(AggregateError)
       const unknownSize = (await stat(path)).size
       expect(unknownSize).toBeGreaterThan(sizeBefore)
 
       // The same handle refuses further appends instead of re-running a batch
       // against unknown bytes — no duplicate region can be produced.
       await expect(handle.append([{ type: 'turn/start', seq: SessionSeq(8), time: 11, data: { turn: 3 } }]))
-        .rejects.toThrow(/unknown physical state after a failed append rollback/)
+        .rejects.toMatchObject({ code: 'SESSION_APPEND_UNCERTAIN', cause: failure })
       expect((await stat(path)).size).toBe(unknownSize)
 
       // Close releases ownership; a fresh open re-derives the log from the
@@ -1939,8 +1949,6 @@ describe('JsonlSessionPersistence: durability and crash semantics', () => {
       const after = await readAll(ctx.sessionPersistence, m.id)
       expect(after.events.map(event => event.seq)).toEqual([0, 1, 2, 3, 4, 5, 6, 7, 8])
     } finally {
-      backend.rollbackAppend = realRollback
-      syncSpy.mockRestore()
       await handle.close().catch(() => {})
     }
   })
@@ -1950,20 +1958,7 @@ describe('JsonlSessionPersistence: durability and crash semantics', () => {
     await writeLog(ctx.sessionPersistence, m, oneTurnLog())
     const path = rawLogPath(root, undefined, m.id)
 
-    const probe = await (await import('node:fs/promises')).open(path, 'r')
-    const proto = Object.getPrototypeOf(probe) as { sync: () => Promise<void> }
-    await probe.close()
-    const realSync = proto.sync
-    let failed = false
-    const syncSpy = vi.spyOn(proto, 'sync').mockImplementation(async function (this: unknown) {
-      if (!failed) { failed = true; throw new Error('simulated append fsync failure') }
-      return realSync.call(this)
-    })
-    const backend = ctx.sessionPersistence as unknown as {
-      rollbackAppend: (path: string, size: number) => Promise<void>
-    }
-    const realRollback = backend.rollbackAppend.bind(backend)
-    backend.rollbackAppend = () => Promise.reject(new Error('simulated rollback failure'))
+    await failAppendAndRollback(path)
 
     const handle = await ctx.sessionPersistence.open(m.id, 'write')
     try {
@@ -1987,8 +1982,6 @@ describe('JsonlSessionPersistence: durability and crash semantics', () => {
       await reopened.close()
       expect((await stat(path)).size).toBe(sizeAfterPoison)
     } finally {
-      backend.rollbackAppend = realRollback
-      syncSpy.mockRestore()
       await handle.close().catch(() => {})
     }
   })

@@ -7,17 +7,8 @@
 
 import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
-import { afterEach, describe, expect, it } from 'vitest'
-import type { Context } from '@deepseek-ai/cordis'
-import type { PatchOptions } from '@deepseek-ai/cordis-plugin-include'
-import { boot, loadOverlayPatches } from '@deepseek-ai/dsh-app-boot'
-import PersistedSessionDataService from '@deepseek-ai/dsh-session-data-persisted'
-import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
-import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
-import ToolRuntime from '@deepseek-ai/dsh-tools'
-import { NativeToolRegistry } from '@deepseek-ai/dsh-tools/pipeline'
-import * as McpClient from '@deepseek-ai/dsh-mcp-client/src/index.ts'
-import { startHttpMcpFixture, type HttpMcpFixture } from '../../../packages/mcp/mcp-client/tests/http-fixture.ts'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { discoverMcpTools, mcpDiagnostic, mcpEntry, useHttpMcpFixture } from './mcp-overlay.ts'
 
 interface ExampleContract {
   file: string
@@ -27,16 +18,8 @@ interface ExampleContract {
   pin: string
 }
 
-interface InsertedRow {
-  id?: string
-  name?: string
-  config?: Record<string, unknown>
-}
-
 const root = resolve(import.meta.dirname, '../../..')
 const exampleDir = resolve(root, 'apps/cli/config/examples/mcp-memory')
-const baseConfig = resolve(import.meta.dirname, 'fixtures/memory-mcp-base.cordis.yml')
-const fixtureServer = resolve(root, 'packages/mcp/mcp-client/tests/fixture-server.ts')
 
 const examples: ExampleContract[] = [
   {
@@ -69,33 +52,7 @@ const examples: ExampleContract[] = [
   },
 ]
 
-const liveContexts = new Set<Context>()
-const fixtures = new Set<HttpMcpFixture>()
-const originalGraphitiUrl = process.env.DSH_GRAPHITI_MCP_URL
-
-afterEach(async () => {
-  await Promise.all([...liveContexts].map(async ctx => ctx.fiber.dispose()))
-  await Promise.all([...fixtures].map(async fixture => fixture.close()))
-  liveContexts.clear()
-  fixtures.clear()
-  if (originalGraphitiUrl === undefined) delete process.env.DSH_GRAPHITI_MCP_URL
-  else process.env.DSH_GRAPHITI_MCP_URL = originalGraphitiUrl
-})
-
-function insertedRow(patches: PatchOptions[]): InsertedRow {
-  expect(patches).toHaveLength(1)
-  const insert = patches[0]?.insert
-  expect(insert).toHaveLength(1)
-  return insert?.[0] as InsertedRow
-}
-
-async function waitForTool(ctx: Context, name: string): Promise<void> {
-  const deadline = Date.now() + 10_000
-  while (!ctx.tools.getAll().some(tool => tool.name === name)) {
-    if (Date.now() >= deadline) throw new Error(`timed out waiting for ${name}`)
-    await new Promise(resolveWait => setTimeout(resolveWait, 25))
-  }
-}
+afterEach(() => { vi.unstubAllEnvs() })
 
 describe('third-party memory MCP example overlays', () => {
   it('pins the reviewed Graphiti compatibility image inputs', () => {
@@ -129,10 +86,10 @@ describe('third-party memory MCP example overlays', () => {
   })
 
   it.each(examples)('parses $file with the documented generic plugin fields', (contract) => {
-    if (contract.serverName === 'graphiti') process.env.DSH_GRAPHITI_MCP_URL = 'http://127.0.0.1:43123/mcp/'
+    if (contract.serverName === 'graphiti') vi.stubEnv('DSH_GRAPHITI_MCP_URL', 'http://127.0.0.1:43123/mcp/')
     const file = resolve(exampleDir, contract.file)
     const source = readFileSync(file, 'utf8')
-    const row = insertedRow(loadOverlayPatches('memory-mcp-config-test', file))
+    const row = mcpEntry(file)
 
     expect(row.id).toBe(contract.id)
     expect(row.name).toBe('@deepseek-ai/dsh-mcp-client')
@@ -144,103 +101,22 @@ describe('third-party memory MCP example overlays', () => {
   })
 
   it.each(examples)('loads $file and discovers a keyless fixture tool', async (contract) => {
-    if (contract.serverName === 'graphiti') process.env.DSH_GRAPHITI_MCP_URL = 'http://127.0.0.1:43123/mcp/'
-    const patches = loadOverlayPatches(
-      'memory-mcp-config-test',
-      resolve(exampleDir, contract.file),
-    )
-    // The static config gate verifies the checked-in bare package specifier.
-    // The unit test maps it to the source module so a clean checkout needs no
-    // prebuilt `lib/` artifacts before proving the Loader/MCP behavior.
-    insertedRow(patches).name = 'cordis:memory-test-mcp-client'
-    const fixturePatch: PatchOptions = {
-      id: contract.id,
-      config: {
-        serverName: contract.serverName,
-        transport: 'stdio',
-        command: process.execPath,
-        args: [fixtureServer],
-        env: {},
-        cwd: root,
-        toolCallTimeoutMs: 5_000,
-      },
-    }
-    const ctx = await boot(
-      'memory-mcp-config-test',
-      baseConfig,
-      [...patches, fixturePatch],
-      (ctx) => {
-        liveContexts.add(ctx)
-        ctx.loader.builtins['memory-test-session-data'] = PersistedSessionDataService
-        ctx.loader.builtins['memory-test-session-projection'] = SessionProjectionRegistry
-        ctx.loader.builtins['memory-test-system-prompt'] = SystemPrompt
-        ctx.loader.builtins['memory-test-tools'] = ToolRuntime
-        ctx.loader.builtins['memory-test-tool-registry'] = {
-          name: 'memory-test-tool-registry', inject: ['tools'],
-          apply: (scope: Context) => { scope.tools.setRoot(new NativeToolRegistry()) },
-        }
-        ctx.loader.builtins['memory-test-mcp-client'] = McpClient
-      },
-    )
-    await waitForTool(ctx, `mcp__${contract.serverName}__greet`)
+    if (contract.serverName === 'graphiti') vi.stubEnv('DSH_GRAPHITI_MCP_URL', 'http://127.0.0.1:43123/mcp/')
+    const names = await discoverMcpTools(resolve(exampleDir, contract.file), contract.serverName)
+    expect(names).toContain(`mcp__${contract.serverName}__greet`)
   }, 15_000)
 
   it('reports an absent or non-loopback Graphiti endpoint as an inactive entry without connecting', async () => {
     const file = resolve(exampleDir, 'graphiti.cordis.yml')
-    const bootDiagnostic = async (): Promise<string> => {
-      const chunks: string[] = []
-      const originalWrite = process.stderr.write.bind(process.stderr)
-      process.stderr.write = (chunk: Uint8Array | string): boolean => {
-        chunks.push(typeof chunk === 'string' ? chunk : new TextDecoder().decode(chunk))
-        return originalWrite(chunk)
-      }
-      try {
-        const patches = loadOverlayPatches('memory-mcp-config-test', file)
-        insertedRow(patches).name = 'cordis:memory-test-mcp-client'
-        const ctx = await boot(
-          'memory-mcp-config-test',
-          baseConfig,
-          patches,
-          (ctx) => {
-            ctx.loader.builtins['memory-test-session-projection'] = SessionProjectionRegistry
-            ctx.loader.builtins['memory-test-system-prompt'] = SystemPrompt
-            ctx.loader.builtins['memory-test-tools'] = ToolRuntime
-            ctx.loader.builtins['memory-test-mcp-client'] = McpClient
-          },
-        )
-        await ctx.fiber.dispose()
-      } finally {
-        process.stderr.write = originalWrite
-      }
-      return chunks.join('')
-    }
+    vi.stubEnv('DSH_GRAPHITI_MCP_URL', undefined)
+    await expect(mcpDiagnostic(file)).resolves.toContain('DSH_GRAPHITI_MCP_URL is required')
 
-    delete process.env.DSH_GRAPHITI_MCP_URL
-    await expect(bootDiagnostic()).resolves.toContain('DSH_GRAPHITI_MCP_URL is required')
-
-    process.env.DSH_GRAPHITI_MCP_URL = 'https://memory.example.com/mcp/'
-    await expect(bootDiagnostic()).resolves.toContain('must use HTTP on a loopback host')
+    vi.stubEnv('DSH_GRAPHITI_MCP_URL', 'https://memory.example.com/mcp/')
+    await expect(mcpDiagnostic(file)).resolves.toContain('must use HTTP on a loopback host')
   })
 
   it('connects the checked-in Graphiti HTTP transport to a keyless fixture', async () => {
-    const fixture = await startHttpMcpFixture()
-    fixtures.add(fixture)
-    process.env.DSH_GRAPHITI_MCP_URL = fixture.url
-    const file = resolve(exampleDir, 'graphiti.cordis.yml')
-    const patches = loadOverlayPatches('memory-mcp-config-test', file)
-    insertedRow(patches).name = 'cordis:memory-test-mcp-client'
-    const ctx = await boot(
-      'memory-mcp-config-test',
-      baseConfig,
-      patches,
-      (ctx) => {
-        liveContexts.add(ctx)
-        ctx.loader.builtins['memory-test-session-projection'] = SessionProjectionRegistry
-        ctx.loader.builtins['memory-test-system-prompt'] = SystemPrompt
-        ctx.loader.builtins['memory-test-tools'] = ToolRuntime
-        ctx.loader.builtins['memory-test-mcp-client'] = McpClient
-      },
-    )
-    await waitForTool(ctx, 'mcp__graphiti__ping')
+    await useHttpMcpFixture('DSH_GRAPHITI_MCP_URL')
+    await expect(discoverMcpTools(resolve(exampleDir, 'graphiti.cordis.yml'))).resolves.toContain('mcp__graphiti__ping')
   }, 15_000)
 })

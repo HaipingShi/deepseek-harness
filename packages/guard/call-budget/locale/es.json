@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Límite de llamadas a herramientas",
+    "description": "Limita el número de llamadas a herramientas que puede hacer cada agente entre mensajes del usuario."
+  }
+}

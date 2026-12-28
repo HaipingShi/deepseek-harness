@@ -11,6 +11,7 @@ import { dirname, join } from 'node:path'
 import { Context } from '@deepseek-ai/cordis'
 import z from '@deepseek-ai/schemastery'
 import { auditStartupEntries } from '@deepseek-ai/dsh-app-boot'
+import { HarnessError } from '@deepseek-ai/dsh-error'
 import type {} from '@deepseek-ai/dsh-host-authentication-token'
 import * as FrontendStatic from '@deepseek-ai/dsh-host-frontend-static'
 import { bindUrlHost, isLoopbackHost, type WebEntryUrl } from '@deepseek-ai/dsh-host-webserver'
@@ -45,7 +46,6 @@ declare module '@deepseek-ai/cordis' {
 export const name = 'web-app'
 
 const ANNOUNCED_ROOTS = new WeakSet<Context>()
-const CONTROLLED_ROOTS = new WeakSet<Context>()
 
 /** Services required before the web runtime can mount. */
 export const inject = ['webServer']
@@ -183,11 +183,13 @@ async function openBrowser(url: string, signal?: AbortSignal): Promise<void> {
   })
 }
 
+type RuntimeControl = Pick<DevBoardRuntimeControl, 'connect' | 'markReady' | 'close' | 'getState'>
+
 /** Test hooks for the built dist and native browser handoff; production never mutates them. */
 export const internals: {
   resolveDistIndex: () => string
   openBrowser: (url: string, signal?: AbortSignal) => Promise<void>
-  createRuntimeControl: (options: RuntimeControlOptions) => DevBoardRuntimeControl | undefined
+  createRuntimeControl: (options: RuntimeControlOptions) => RuntimeControl | undefined
 } = { resolveDistIndex, openBrowser, createRuntimeControl: createDevBoardRuntimeControl }
 
 /**
@@ -215,13 +217,13 @@ export function apply(ctx: Context, config: Config): void {
     port: () => ctx.webServer.port,
     createHandoffUrl: () => {
       const handoff = ctx.get('browserHandoff')
-      if (handoff === undefined) throw new Error('web-app: Browser handoff unavailable')
+      if (handoff === undefined) throw new HarnessError('web-app: Browser handoff unavailable', 'WEB_HANDOFF_UNAVAILABLE')
       return handoff.issueBrowserHandoff(ctx.webServer.getOrigin(), DEVBOARD_HANDOFF_TTL_MILLISECONDS)
     },
     invalidateHandoffs: () => { ctx.get('browserHandoff')?.invalidateBrowserHandoffs() },
   })
   if (runtimeControl !== undefined && !isLoopbackHost(boundHost)) {
-    throw new Error('web-app: DevBoard managed mode requires the loopback Web server')
+    throw new HarnessError('web-app: DevBoard managed mode requires the loopback Web server', 'WEB_LOOPBACK_REQUIRED')
   }
   // The bind URL belongs to this host. Under SSH, the operator reaches it
   // through a local forwarding address that this process cannot derive.
@@ -242,35 +244,32 @@ export function apply(ctx: Context, config: Config): void {
       })
     })
   }
+  const audit = () => auditStartupEntries(ctx[Context.root], 'dsh web', () => {})
   if (runtimeControl !== undefined) {
-    ctx.inject(['browserHandoff'], async (handoffCtx) => {
-      if (CONTROLLED_ROOTS.has(handoffCtx[Context.root])) {
-        return () => { /* The process-root controller survives this handoff-provider generation. */ }
-      }
-      CONTROLLED_ROOTS.add(handoffCtx[Context.root])
-      await handoffCtx[Context.root].effect(async () => {
+    ctx.inject(['browserHandoff'], async () => {
+      if (runtimeControl.getState().phase !== 'CREATED') return
+      // The Web runtime owns the connection across handoff provider reloads.
+      await ctx.effect(async () => {
         await runtimeControl.connect()
         const announceReady = (): void => {
           if (runtimeControl.getState().phase !== 'HELLO') return
-          if (handoffCtx[Context.root].get('webServer') === undefined
-            || handoffCtx[Context.root].get('browserHandoff') === undefined) {
+          if (ctx.get('webServer') === undefined || ctx.get('browserHandoff') === undefined) {
             void runtimeControl.close()
             return
           }
           runtimeControl.markReady()
         }
-        const settled = handoffCtx.get('loader')?.await()
+        const settled = ctx.get('loader')?.await()
         if (settled === undefined) announceReady()
         else {
           void settled.then(async () => {
             if (runtimeControl.getState().phase !== 'HELLO') return
-            await auditStartupEntries(handoffCtx[Context.root], 'dsh web', () => {})
+            await audit()
             announceReady()
           }).catch(() => runtimeControl.close())
         }
         return () => runtimeControl.close()
       }, 'web-app: DevBoard runtime control')
-      return () => { /* The process-root effect owns control teardown. */ }
     })
   } else if (config.printUrl || handoffBrowser) {
     const lifetime = new AbortController()
@@ -302,7 +301,7 @@ export function apply(ctx: Context, config: Config): void {
     else {
       void settled.then(async () => {
         if (lifetime.signal.aborted) return
-        await auditStartupEntries(ctx[Context.root], 'dsh web', () => {})
+        await audit()
         announceReady()
       }).catch(() => {
         // The Loader/startup audit owns failure diagnostics; failed startup remains unpublished.

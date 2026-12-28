@@ -36,6 +36,9 @@
       "path": "../../host/webserver/tsconfig.host.json"
     },
     {
+      "path": "../../util/error"
+    },
+    {
       "path": "../../util/launch-environment"
     },
     {

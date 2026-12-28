@@ -1,7 +1,5 @@
-# Keyless two-process MCP resume scenario, process A: creates the session with
-# the MCP fixture server mounted. The mock model greets through the bridged
-# tool, so the persisted log proves discovery, request projection, and a real
-# tools/call round trip in a fresh DSH process.
+# Both processes use the same headless composition and persistence root.
+# An empty server path disables the bridge for the unconfigured control.
 - id: headless-startup
   disabled: true
 
@@ -10,16 +8,6 @@
 
 - id: llm-deepseek
   disabled: true
-
-- id: agent-loop
-  inject: [sessionPersistence]
-  config:
-    agents:
-      - id: main
-        provider: mcp-resume-mock
-        model: mcp-resume-mock
-        sessionId: mcp-resume-process-a
-        cwd: !!js process.env.MCP_RESUME_ROOT
 
 - id: shell-env
   config:
@@ -46,8 +34,11 @@
 - insert:
     - id: mcp-resume-mock-llm
       name: './mcp-resume-mock-llm.ts'
+      config:
+        cwd: !!js process.env.MCP_RESUME_ROOT
     - id: mcp-fixture
       name: '@deepseek-ai/dsh-mcp-client'
+      disabled: !!js process.env.MCP_FIXTURE_SERVER === ''
       config:
         serverName: fixture
         transport: stdio

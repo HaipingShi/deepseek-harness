@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Limite d’appels aux outils",
+    "description": "Limitez le nombre d’appels aux outils que chaque agent peut effectuer entre deux messages de l’utilisateur."
+  }
+}

@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "A2A 子智能体",
+    "description": "通过 A2A 协议将文本任务委派给远程 Agent。"
+  }
+}

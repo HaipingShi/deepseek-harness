@@ -14,7 +14,7 @@ const GRANT = 'g'.repeat(43)
 const HANDOFF_TOKEN = 'h'.repeat(43)
 
 class FakeSocket extends EventTarget {
-  readyState = 0
+  readyState: WebSocket['readyState'] = 0
   readonly sent: string[] = []
   readonly closes: { code?: number; reason?: string }[] = []
   failSend = false
@@ -73,7 +73,7 @@ function harness(options: {
   factory: ReturnType<typeof vi.fn<RuntimeControlWebSocketFactory>>
 } {
   const socket = new FakeSocket()
-  const factory = vi.fn<RuntimeControlWebSocketFactory>(() => socket as unknown as WebSocket)
+  const factory = vi.fn<RuntimeControlWebSocketFactory>(() => socket)
   const control = createDevBoardRuntimeControl({
     environment: managedEnvironment(),
     port: () => 4567,
@@ -287,7 +287,7 @@ describe('DevBoard runtime control lifecycle', () => {
       webSocketFactory: factory,
     })
     if (failed === undefined) throw new Error('managed fixture did not create a controller')
-    await expect(failed.connect()).rejects.toThrow('CONNECT_FAILED')
+    await expect(failed.connect()).rejects.toMatchObject({ name: 'HarnessError', code: 'CONNECT_FAILED' })
     expect(invalidateHandoffs).toHaveBeenCalled()
   })
 

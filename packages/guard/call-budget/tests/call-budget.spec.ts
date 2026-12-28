@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, onTestFinished } from 'vitest'
 import { Context } from '@deepseek-ai/cordis'
 import Loader from '@deepseek-ai/cordis-plugin-loader'
 import { createUserMessage, ToolCallId } from '@deepseek-ai/dsh-llm'
@@ -6,6 +6,7 @@ import type { StreamChunk } from '@deepseek-ai/dsh-llm'
 import { SessionId, type SessionEvent } from '@deepseek-ai/dsh-session'
 import { GoalId } from '@deepseek-ai/dsh-goal'
 import { defineContentToolFixture } from '@deepseek-ai/dsh-tool-testkit'
+import ApprovalService from '@deepseek-ai/dsh-user-approval'
 import type { Config } from '@deepseek-ai/dsh-call-budget'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import AgentLoop from '@deepseek-ai/dsh-agent-loop'
@@ -46,7 +47,7 @@ async function harness(config: Config, options: { tools?: { mode: 'ptc' | 'nativ
     ? {}
     : { tools: options.tools, workingDirectory: options.tools !== undefined }
   await mountAgentLoopTestDependencies(ctx, testkit)
-  await ctx.plugin(AgentLoop, { agents: [] })
+  await ctx.plugin(AgentLoop, {})
   await ctx.plugin(ToolCallBudget, config)
   if (options.tools !== undefined) await ctx.plugin(FakeRuntime)
   return ctx
@@ -198,6 +199,80 @@ describe('deterministic caps over varying arguments', () => {
     expect(lastTurnEnd(agent)).toMatchObject({
       reason: { kind: 'aborted', reason: { kind: 'hook', reason: 'tool call budget exhausted: the budget of 2 calls for "mcp_browser_navigate" is spent' } },
     })
+  })
+})
+
+describe('pre-execute policy and approval', () => {
+  it.each(['allow', 'ask', 'override'] as const)('enforces the budget when an earlier listener returns %s', async (kind) => {
+    const ctx = await harness({ total: 1 })
+    onTestFinished(() => ctx.fiber.dispose())
+    const shell = await mountCountingShell(ctx)
+    await ctx.plugin(ApprovalService)
+    let approvals = 0
+    ctx.on('approval/request', async () => {
+      approvals += 1
+      return 'allowed-once' as const
+    })
+    ctx.on('tools/pre-execute', async (_exec, next) => {
+      if (kind === 'override') {
+        await next()
+        return { kind: 'allow' } as const
+      }
+      return { kind }
+    }, { prepend: true })
+    const adapter = new MockAdapter([
+      toolCallResponse('first', 'shell', {}),
+      toolCallResponse('second', 'shell', {}),
+      textResponse('never reached'),
+    ])
+    const agent = await runUserTurn(ctx, kind, adapter, 'run twice')
+
+    expect(approvals).toBe(kind === 'ask' ? 2 : 0)
+    expect(shell.executions()).toBe(1)
+    expect(callResultPairs(agent)).toEqual({ calls: 2, results: 2, unpaired: 0 })
+    expect(lastTurnEnd(agent).reason).toMatchObject({
+      kind: 'aborted', reason: { kind: 'hook', reason: 'tool call budget exhausted: the total budget of 1 tool calls for this turn is spent' },
+    })
+    const result = eventsOf(agent).findLast(event => event.type === 'tool/result')
+    expect(result?.data).toMatchObject({
+      message: { content: [{ text: 'Error: tool call budget exhausted: the total budget of 1 tool calls for this turn is spent' }] },
+    })
+  })
+
+  it('keeps the reservation when a later listener denies the call', async () => {
+    const ctx = await harness({ total: 1 })
+    onTestFinished(() => ctx.fiber.dispose())
+    const shell = await mountCountingShell(ctx)
+    ctx.on('tools/pre-execute', async (exec, next) => {
+      if (exec.callId === 'first') return { kind: 'deny', reason: 'blocked' } as const
+      return next()
+    })
+    const adapter = new MockAdapter([
+      toolCallResponse('first', 'shell', {}),
+      toolCallResponse('second', 'shell', {}),
+      textResponse('never reached'),
+    ])
+    const agent = await runUserTurn(ctx, 'denied', adapter, 'run twice')
+    expect(shell.executions()).toBe(0)
+    expect(lastTurnEnd(agent).reason).toMatchObject({ kind: 'aborted', reason: { kind: 'hook' } })
+  })
+
+  it('removes the final guard on unload', async () => {
+    const ctx = new Context()
+    onTestFinished(() => ctx.fiber.dispose())
+    await mountAgentLoopTestDependencies(ctx)
+    await ctx.plugin(AgentLoop, {})
+    const plugin = await ctx.plugin(ToolCallBudget, { total: 1 })
+    const shell = await mountCountingShell(ctx)
+    await plugin.dispose()
+    const adapter = new MockAdapter([
+      toolCallResponse('first', 'shell', {}),
+      toolCallResponse('second', 'shell', {}),
+      textResponse('done'),
+    ])
+    const agent = await runUserTurn(ctx, 'unload', adapter, 'run twice')
+    expect(shell.executions()).toBe(2)
+    expect(lastTurnEnd(agent).reason).toMatchObject({ kind: 'completed' })
   })
 })
 
@@ -354,15 +429,19 @@ describe('budget windows', () => {
 })
 
 describe('fail-loud configuration', () => {
-  it('rejects a budget without limits, non-integer or sub-1 caps, and empty patterns', async () => {
-    const expectReject = async (config: Config, message: string): Promise<void> => {
-      await expect(new Context().plugin(ToolCallBudget, config)).rejects.toThrow(message)
+  it('rejects a budget without limits, non-integer or sub-1 caps, and empty patterns', () => {
+    const ctx = new Context()
+    onTestFinished(() => ctx.fiber.dispose())
+    const expectReject = (config: Config, message: string): void => {
+      const apply = (): void => { ToolCallBudget.apply(ctx, config) }
+      expect(apply).toThrow(expect.objectContaining({ name: 'HarnessError', code: 'CALL_BUDGET_INVALID_CONFIG' }))
+      expect(apply).toThrow(message)
     }
-    await expectReject({}, 'at least one limit')
-    await expectReject({ total: 0 }, 'invalid total 0')
-    await expectReject({ total: 2.5 }, 'invalid total 2.5')
-    await expectReject({ tools: { shell: 0 } }, 'invalid cap 0')
-    await expectReject({ tools: { '': 3 } }, 'must not be empty')
+    expectReject({}, 'at least one limit')
+    expectReject({ total: 0 }, 'invalid total 0')
+    expectReject({ total: 2.5 }, 'invalid total 2.5')
+    expectReject({ tools: { shell: 0 } }, 'invalid cap 0')
+    expectReject({ tools: { '': 3 } }, 'must not be empty')
   })
 })
 
@@ -373,6 +452,7 @@ describe('load path', () => {
     const unwrapped = loader.unwrapExports(ToolCallBudget) as Record<string, unknown>
     expect(unwrapped).toBe(ToolCallBudget)
     expect(unwrapped.name).toBe('call-budget')
+    expect(unwrapped.inject).toEqual(['tools'])
     expect(unwrapped.Config).toBeDefined()
     expect(typeof unwrapped.apply).toBe('function')
   })

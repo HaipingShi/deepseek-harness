@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Limit für Werkzeugaufrufe",
+    "description": "Begrenzen Sie die Anzahl der Werkzeugaufrufe pro Agent zwischen zwei Benutzernachrichten."
+  }
+}

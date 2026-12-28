@@ -7,17 +7,9 @@
 
 import { randomUUID } from 'node:crypto'
 import type { Context } from '@deepseek-ai/cordis'
+import { HarnessError } from '@deepseek-ai/dsh-error'
 import z from '@deepseek-ai/schemastery'
-import {
-  type Artifact,
-  type Message,
-  type Part,
-  Role,
-  type SendMessageRequest,
-  type SendMessageResult,
-  type Task,
-  TaskState,
-} from '@a2a-js/sdk'
+import { type Part, Role, type SendMessageRequest } from '@a2a-js/sdk'
 import {
   ClientFactory,
   DefaultAgentCardResolver,
@@ -33,6 +25,7 @@ import {
   type SubagentResult,
   type SubagentRun,
 } from '@deepseek-ai/dsh-subagent'
+import { a2aResult, a2aTransportFailure } from './result.ts'
 
 export const name = 'subagent-a2a'
 export const inject = ['subagents']
@@ -62,14 +55,13 @@ export const Config: z<Config> = z.object({
   headers: z.dict(z.string()).default({}),
 })
 
-type ResolvedConfig = Required<Config>
+type A2AErrorCode = 'A2A_INVALID_CONFIG' | 'A2A_INVALID_PROMPT' | 'A2A_PERMISSION_DENIED' | 'A2A_DISCOVERY_FAILED'
 
-/** A stable, model-safe failure category for a published A2A run. */
-type FailureCategory = 'transport' | 'remote-state' | 'unsupported-output'
-
-function diagnostic(category: FailureCategory, state?: string): string {
-  const stateField = state === undefined ? '' : `; state: ${state}`
-  return `Subagent failure (provider: A2A; category: ${category}${stateField})`
+class A2AError extends HarnessError {
+  constructor(message: string, code: A2AErrorCode, options?: ErrorOptions) {
+    super(message, code, options)
+    this.name = 'A2AError'
+  }
 }
 
 function isLoopback(hostname: string): boolean {
@@ -81,10 +73,10 @@ function assertAgentUrl(value: string): URL {
   try {
     url = new URL(value)
   } catch (cause) {
-    throw new TypeError('subagent-a2a agentUrl must be an absolute HTTP(S) URL', { cause })
+    throw new A2AError('subagent-a2a agentUrl must be an absolute HTTP(S) URL', 'A2A_INVALID_CONFIG', { cause })
   }
   if (url.protocol !== 'https:' && !(url.protocol === 'http:' && isLoopback(url.hostname))) {
-    throw new TypeError('subagent-a2a agentUrl must use HTTPS, except for a loopback HTTP endpoint')
+    throw new A2AError('subagent-a2a agentUrl must use HTTPS, except for a loopback HTTP endpoint', 'A2A_INVALID_CONFIG')
   }
   return url
 }
@@ -92,18 +84,16 @@ function assertAgentUrl(value: string): URL {
 function assertOrigin(value: string): string {
   const url = assertAgentUrl(value)
   if (url.href !== `${url.origin}/`) {
-    throw new TypeError('subagent-a2a allowedOrigins entries must be absolute origins without paths, queries, or fragments')
+    throw new A2AError('subagent-a2a allowedOrigins entries must be absolute origins without paths, queries, or fragments', 'A2A_INVALID_CONFIG')
   }
   return url.origin
 }
 
 function assertAgentCardPath(value: string): void {
-  if (!value.startsWith('/') || value.startsWith('//')) {
-    throw new TypeError('subagent-a2a agentCardPath must be an absolute URL path')
-  }
-  const parsed = new URL(value, 'https://a2a.invalid')
-  if (parsed.origin !== 'https://a2a.invalid' || parsed.pathname !== value || parsed.search !== '' || parsed.hash !== '') {
-    throw new TypeError('subagent-a2a agentCardPath must contain only an absolute URL path')
+  const parsed = URL.parse(value, 'https://a2a.invalid')
+  if (!value.startsWith('/') || value.startsWith('//') || parsed?.origin !== 'https://a2a.invalid'
+    || parsed.pathname !== value || parsed.search !== '' || parsed.hash !== '') {
+    throw new A2AError('subagent-a2a agentCardPath must contain only an absolute URL path', 'A2A_INVALID_CONFIG')
   }
 }
 
@@ -116,7 +106,7 @@ function authenticatedFetch(
   return async (input: URL | RequestInfo, init?: RequestInit): Promise<Response> => {
     const url = new URL(input instanceof Request ? input.url : input.toString())
     if (!allowedOrigins.has(url.origin)) {
-      throw new Error('A2A request origin is not allowed')
+      throw new A2AError('A2A request origin is not allowed', 'A2A_PERMISSION_DENIED')
     }
     const merged = new Headers(configured)
     if (input instanceof Request) {
@@ -130,21 +120,17 @@ function authenticatedFetch(
     const response = await fetch(input, { ...init, headers: merged, signal, redirect: 'manual' })
     if (response.status >= 300 && response.status < 400) {
       await response.body?.cancel()
-      throw new Error('A2A HTTP redirects are not allowed')
+      throw new A2AError('A2A HTTP redirects are not allowed', 'A2A_PERMISSION_DENIED')
     }
     return response
   }
-}
-
-function assertCanStart(signal: AbortSignal): void {
-  if (signal.aborted) throw new Error('subagent request was aborted before the A2A agent started')
 }
 
 function promptParts(content: readonly ContentBlock[]): Part[] {
   const parts: Part[] = []
   for (const block of content) {
     if (block.type !== 'text') {
-      throw new TypeError(`subagent-a2a accepts text prompt blocks only; received ${block.type}`)
+      throw new A2AError(`subagent-a2a accepts text prompt blocks only; received ${block.type}`, 'A2A_INVALID_PROMPT')
     }
     parts.push({
       content: { $case: 'text', value: block.text },
@@ -153,7 +139,7 @@ function promptParts(content: readonly ContentBlock[]): Part[] {
       mediaType: 'text/plain',
     })
   }
-  if (parts.length === 0) throw new TypeError('subagent-a2a requires at least one text prompt block')
+  if (parts.length === 0) throw new A2AError('subagent-a2a requires at least one text prompt block', 'A2A_INVALID_PROMPT')
   return parts
 }
 
@@ -179,80 +165,6 @@ function messageRequest(parts: Part[]): SendMessageRequest {
   }
 }
 
-function textOutput(parts: readonly Part[]): ContentBlock[] | undefined {
-  const output: ContentBlock[] = []
-  for (const part of parts) {
-    if (part.content?.$case !== 'text') return undefined
-    output.push({ type: 'text', text: part.content.value })
-  }
-  return output
-}
-
-function messageOutput(message: Message | undefined): ContentBlock[] | undefined {
-  if (message === undefined || message.role !== Role.ROLE_AGENT) return undefined
-  return textOutput(message.parts)
-}
-
-function artifactOutput(artifacts: readonly Artifact[]): ContentBlock[] | undefined {
-  const output: ContentBlock[] = []
-  for (const artifact of artifacts) {
-    const blocks = textOutput(artifact.parts)
-    if (blocks === undefined) return undefined
-    output.push(...blocks)
-  }
-  return output
-}
-
-function taskOutput(task: Task): ContentBlock[] | undefined {
-  if (task.artifacts.length > 0) return artifactOutput(task.artifacts)
-  const status = messageOutput(task.status?.message)
-  if (status !== undefined) return status
-  for (let index = task.history.length - 1; index >= 0; index -= 1) {
-    const output = messageOutput(task.history[index])
-    if (output !== undefined) return output
-  }
-  return []
-}
-
-/**
- * Convert one official-SDK response into the Harness terminal vocabulary.
- * @param response - validated A2A message or task returned by the SDK.
- * @returns a non-rejecting subagent result.
- */
-export function a2aResult(response: SendMessageResult): SubagentResult {
-  if ('messageId' in response) {
-    const output = messageOutput(response)
-    return output === undefined
-      ? { output: [], stopReason: 'error', diagnostic: diagnostic('unsupported-output') }
-      : { output, stopReason: 'completed' }
-  }
-
-  const output = taskOutput(response)
-  if (output === undefined) {
-    return { output: [], stopReason: 'error', diagnostic: diagnostic('unsupported-output') }
-  }
-  switch (response.status?.state) {
-    case TaskState.TASK_STATE_COMPLETED:
-      return { output, stopReason: 'completed' }
-    case TaskState.TASK_STATE_CANCELED:
-      return { output, stopReason: 'aborted' }
-    case TaskState.TASK_STATE_REJECTED:
-      return { output, stopReason: 'refusal', diagnostic: diagnostic('remote-state', 'rejected') }
-    case TaskState.TASK_STATE_FAILED:
-      return { output, stopReason: 'error', diagnostic: diagnostic('remote-state', 'failed') }
-    case TaskState.TASK_STATE_INPUT_REQUIRED:
-      return { output, stopReason: 'error', diagnostic: diagnostic('remote-state', 'input-required') }
-    case TaskState.TASK_STATE_AUTH_REQUIRED:
-      return { output, stopReason: 'error', diagnostic: diagnostic('remote-state', 'auth-required') }
-    case TaskState.TASK_STATE_UNSPECIFIED:
-    case TaskState.TASK_STATE_SUBMITTED:
-    case TaskState.TASK_STATE_WORKING:
-    case TaskState.UNRECOGNIZED:
-    case undefined:
-      return { output, stopReason: 'error', diagnostic: diagnostic('remote-state', 'non-terminal') }
-  }
-}
-
 function startRun(
   request: ResolvedSubagentStartRequest,
   parts: Part[],
@@ -265,11 +177,7 @@ function startRun(
     .then(a2aResult)
     .catch((): SubagentResult => {
       if (signal.aborted) return { output: [], stopReason: 'aborted' }
-      return {
-        output: [],
-        stopReason: 'error',
-        diagnostic: diagnostic('transport'),
-      }
+      return a2aTransportFailure()
     })
   let disposed: Promise<void> | undefined
   return {
@@ -277,7 +185,7 @@ function startRun(
     result,
     dispose: () => {
       disposed ??= (async () => {
-        controller.abort(new Error('A2A subagent disposed'))
+        controller.abort()
         await result
       })()
       return disposed
@@ -298,7 +206,7 @@ class A2ASubagentProvider implements SubagentProvider {
   ) {}
 
   async start(request: ResolvedSubagentStartRequest): Promise<SubagentRun> {
-    assertCanStart(request.signal)
+    request.signal.throwIfAborted()
     const parts = promptParts(request.prompt)
     const fetchImpl = authenticatedFetch(this.headers, this.allowedOrigins, request.signal)
     const factory = new ClientFactory({
@@ -312,26 +220,30 @@ class A2ASubagentProvider implements SubagentProvider {
     try {
       client = await factory.createFromUrl(this.agentUrl, this.agentCardPath)
     } catch (cause) {
-      assertCanStart(request.signal)
-      throw new Error('A2A subagent discovery failed', { cause })
+      request.signal.throwIfAborted()
+      if (cause instanceof A2AError) throw cause
+      throw new A2AError('A2A subagent discovery failed. Check the Agent Card endpoint and credentials.', 'A2A_DISCOVERY_FAILED', { cause })
     }
-    assertCanStart(request.signal)
+    request.signal.throwIfAborted()
     return startRun(request, parts, client)
   }
 }
 
-/** Register one remote A2A agent as a one-shot subagent provider. */
+/**
+ * Register one remote A2A agent as a one-shot subagent provider.
+ * @param ctx - plugin context owning the registration.
+ * @param config - validated connection settings for the remote agent.
+ * @throws An A2AError with code `A2A_INVALID_CONFIG` for an invalid base URL, interface origin or Agent Card path.
+ */
 export function apply(ctx: Context, config: Config): void {
-  const resolved = config as ResolvedConfig
-  const parsedAgentUrl = assertAgentUrl(resolved.agentUrl)
-  const agentUrl = parsedAgentUrl.href
-  assertAgentCardPath(resolved.agentCardPath)
-  const allowedOrigins = new Set([parsedAgentUrl.origin, ...resolved.allowedOrigins.map(assertOrigin)])
+  const agentUrl = assertAgentUrl(config.agentUrl)
+  assertAgentCardPath(config.agentCardPath)
+  const allowedOrigins = new Set([agentUrl.origin, ...config.allowedOrigins.map(assertOrigin)])
   ctx.subagents.registerProvider(new A2ASubagentProvider(
-    resolved.providerName,
-    agentUrl,
-    resolved.agentCardPath,
-    Object.freeze({ ...resolved.headers }),
+    config.providerName,
+    agentUrl.href,
+    config.agentCardPath,
+    Object.freeze({ ...config.headers }),
     allowedOrigins,
   ))
 }

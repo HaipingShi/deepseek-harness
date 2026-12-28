@@ -254,6 +254,7 @@ describe('browser login admission', () => {
       logins.issue.mockResolvedValueOnce({ state: result })
       await auth.authorizeIndex(makeRequest(auth), refused.value, false)
       expect(refused.state.status).toBe(status)
+      if (status === 503) expect(refused.state.body).toContain('Retry the request.')
       expect(setCookies(refused.state)).toEqual([])
     }
 
@@ -263,6 +264,30 @@ describe('browser login admission', () => {
     controller.abort()
     await exchange
     expect(abandoned.state).toEqual({})
+  })
+
+  it('requires a new handoff when login issuance is unavailable after consuming a link', async () => {
+    const logins = ledger()
+    const auth = await createAuth(new RecordCredentials())
+    await auth.manageLogins(async () => logins)
+    const handoff = () => request(auth.issueBrowserHandoff(`http://${authority}`, 30_000), authority)
+    const original = handoff()
+    logins.issue.mockResolvedValueOnce({ state: 'unavailable' })
+    const unavailable = response()
+    await auth.authorizeIndex(original, unavailable.value)
+    expect(unavailable.state).toMatchObject({
+      status: 503,
+      body: 'Browser login temporarily unavailable. Open the app again from DevBoard to get a new link.\n',
+    })
+    expect(setCookies(unavailable.state)).toEqual([])
+    const reused = response()
+    await auth.authorizeIndex(original, reused.value)
+    expect(reused.state.status).toBe(401)
+    expect(logins.issue).toHaveBeenCalledOnce()
+    const fresh = response()
+    await auth.authorizeIndex(handoff(), fresh.value)
+    expect(fresh.state.status).toBe(303)
+    expect(setCookies(fresh.state)[0]).toMatch(/; HttpOnly; SameSite=Lax$/u)
   })
 
   it('blocks pending logins on every browser entry point and allows a revoked login to use an independent launch token', async () => {
@@ -598,7 +623,8 @@ describe('BrowserAuth', () => {
   it('rejects invalid browser handoff lifetimes', async () => {
     const auth = await createAuth(new RecordCredentials())
     for (const ttl of [0, -1, 120_001, 1.5, Number.MAX_SAFE_INTEGER]) {
-      expect(() => auth.issueBrowserHandoff('http://127.0.0.1:3080', ttl)).toThrow(/handoff lifetime/u)
+      expect(() => auth.issueBrowserHandoff('http://127.0.0.1:3080', ttl))
+        .toThrow(expect.objectContaining({ name: 'HarnessError', code: 'TOKEN_HANDOFF_INVALID_LIFETIME' }))
     }
   })
 

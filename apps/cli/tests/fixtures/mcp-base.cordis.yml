@@ -1,0 +1,15 @@
+# Source builtins shared by the memory and community MCP example tests.
+- id: session-data-persisted
+  name: cordis:mcp-test-session-data
+
+- id: session-projection
+  name: cordis:mcp-test-session-projection
+
+- id: system-prompt
+  name: cordis:mcp-test-system-prompt
+
+- id: tools
+  name: cordis:mcp-test-tools
+
+- id: tool-registry
+  name: cordis:mcp-test-tool-registry

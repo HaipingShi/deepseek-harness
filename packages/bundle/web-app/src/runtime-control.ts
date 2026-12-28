@@ -1,5 +1,6 @@
 /** DevBoard Runtime Protocol v1 client for the managed Web application. */
 
+import { HarnessError } from '@deepseek-ai/dsh-error'
 import type { LaunchEnvironmentSnapshot } from '@deepseek-ai/dsh-launch-environment'
 
 const PROTOCOL = 'devboard.runtime-control/v1' as const
@@ -31,12 +32,14 @@ interface ManagedEnvironment {
   readonly grant: string
 }
 
-interface OpenRequest {
-  readonly protocol: typeof PROTOCOL
-  readonly type: 'open.request'
-  readonly runId: string
-  readonly requestId: string
-  readonly origin: string
+type RuntimeControlErrorCode =
+  | 'ENV_INVALID' | 'ENDPOINT_INVALID' | 'STATE_INVALID' | 'MESSAGE_INVALID'
+  | 'CONNECT_FAILED' | 'SEND_FAILED' | 'NOT_CONNECTED' | 'FRAME_TOO_LARGE'
+
+type ControlSocket = Pick<WebSocket, 'readyState' | 'send' | 'close' | 'addEventListener'>
+
+interface ControlSocketOptions {
+  readonly headers: Record<string, string>
 }
 
 /** Public state excludes every control and browser capability. */
@@ -60,14 +63,14 @@ export interface RuntimeControlOptions {
   readonly webSocketFactory?: RuntimeControlWebSocketFactory
 }
 
-/** Narrow constructor shape shared by Node's WebSocket and test transports. */
+/** Operations used by the control client on Node's WebSocket and test transports. */
 export type RuntimeControlWebSocketFactory = (
   url: string,
-  init: WebSocketInit,
-) => WebSocket
+  init: ControlSocketOptions,
+) => ControlSocket
 
-function runtimeControlError(code: string): Error {
-  return Object.assign(new Error(`web-app: DevBoard runtime control failed (${code})`), { code })
+function runtimeControlError(code: RuntimeControlErrorCode): HarnessError {
+  return new HarnessError(`web-app: DevBoard runtime control failed (${code})`, code)
 }
 
 function exactObject(
@@ -115,7 +118,7 @@ function resolveManagedEnvironment(
   return { controlUrl: url.href, runId, grant }
 }
 
-function parseOpenRequest(value: unknown, runId: string): OpenRequest | undefined {
+function openRequestId(value: unknown, runId: string): string | undefined {
   const keys = ['protocol', 'type', 'runId', 'requestId', 'origin']
   if (!exactObject(value, keys)
     || value.protocol !== PROTOCOL
@@ -125,7 +128,7 @@ function parseOpenRequest(value: unknown, runId: string): OpenRequest | undefine
     || !UUID_PATTERN.test(value.requestId)
     || typeof value.origin !== 'string'
     || !OWNER_ORIGINS.has(value.origin)) return undefined
-  return value as unknown as OpenRequest
+  return value.requestId
 }
 
 /** Read the bound port or fail loud; readiness and handoffs require a listener in the valid range. */
@@ -158,11 +161,11 @@ function canonicalHandoffUrl(value: string, port: number): string | undefined {
   return url.href
 }
 
-function platformWebSocketFactory(url: string, init: WebSocketInit): WebSocket {
-  const NodeWebSocket = WebSocket as unknown as new (
-    address: string,
-    options: WebSocketInit,
-  ) => WebSocket
+function platformWebSocketFactory(url: string, init: ControlSocketOptions): WebSocket {
+  // The shared DOM declaration omits Node's options overload for handshake headers.
+  const NodeWebSocket = WebSocket as typeof WebSocket & {
+    new (address: string, options: ControlSocketOptions): WebSocket
+  }
   return new NodeWebSocket(url, init)
 }
 
@@ -173,7 +176,7 @@ function platformWebSocketFactory(url: string, init: WebSocketInit): WebSocket {
  */
 export class DevBoardRuntimeControl {
   private phase: ControlPhase = 'CREATED'
-  private socket: WebSocket | undefined
+  private socket: ControlSocket | undefined
   private connectReject: ((error: Error) => void) | undefined
   private readonly closeWaiters = new Set<() => void>()
 
@@ -285,20 +288,20 @@ export class DevBoardRuntimeControl {
       this.failClosed(1008, 'invalid control request', 'MESSAGE_INVALID')
       return
     }
-    const request = parseOpenRequest(decoded, this.managed.runId)
-    if (request === undefined) {
+    const requestId = openRequestId(decoded, this.managed.runId)
+    if (requestId === undefined) {
       this.failClosed(1008, 'invalid control request', 'MESSAGE_INVALID')
       return
     }
     let handoffUrl: string | undefined
     try {
       handoffUrl = canonicalHandoffUrl(this.createHandoffUrl(), requirePort(this.port()))
-    } catch {
-      // Capability creation failures are represented on the control protocol.
+    } catch (_handoffUnavailable) {
+      // Revoke any link minted before validation failed and report only OPEN_UNAVAILABLE to the caller.
     }
     if (handoffUrl === undefined) {
       this.invalidateHandoffs()
-      this.sendOpenUnavailable(request.requestId)
+      this.sendOpenUnavailable(requestId)
       return
     }
     try {
@@ -306,7 +309,7 @@ export class DevBoardRuntimeControl {
         protocol: PROTOCOL,
         type: 'open.response',
         runId: this.managed.runId,
-        requestId: request.requestId,
+        requestId,
         status: 'available',
         handoffUrl,
       })
@@ -354,7 +357,7 @@ export class DevBoardRuntimeControl {
     this.socket.send(serialized)
   }
 
-  private failClosed(code: number, reason: string, errorCode: string): void {
+  private failClosed(code: number, reason: string, errorCode: RuntimeControlErrorCode): void {
     this.invalidateHandoffs()
     this.phase = 'CLOSED'
     this.connectReject?.(runtimeControlError(errorCode))

@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { PassThrough } from 'node:stream'
 import { Context } from '@deepseek-ai/cordis'
 import { scrubbedParentEnv, SubprocessRuntime } from '@deepseek-ai/dsh-subprocess'
@@ -76,6 +76,21 @@ describe('SubprocessRuntime seam', () => {
     await ctx.plugin(StubSubprocessRuntime)
     class SecondService extends StubSubprocessRuntime {}
     await expect(ctx.plugin(SecondService)).rejects.toThrow(/service "subprocess" has been registered/)
+  })
+
+  it.each([
+    'DEVBOARD_CONTROL_GRANT', 'DEVBOARD_CONTROL_URL', 'DEVBOARD_RUN_ID',
+    'devboard_control_grant', 'devboard_control_url', 'devboard_run_id',
+  ])('excludes %s from the child environment', (name) => {
+    try {
+      vi.stubEnv(name, 'probe')
+      vi.stubEnv('DEVBOARD_RUN_ID_SUFFIX', 'visible')
+      const env = scrubbedParentEnv()
+      expect(Object.keys(env).some(key => key.toUpperCase() === name.toUpperCase())).toBe(false)
+      expect(env.DEVBOARD_RUN_ID_SUFFIX).toBe('visible')
+    } finally {
+      vi.unstubAllEnvs()
+    }
   })
 
   it('scrubbedParentEnv drops credential-shaped and DSH_ names (case-insensitively) but keeps PATH', () => {

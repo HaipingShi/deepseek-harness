@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Sous-agent A2A",
+    "description": "Déléguez une tâche textuelle à un agent distant via le protocole A2A."
+  }
+}

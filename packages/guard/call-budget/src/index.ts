@@ -10,9 +10,13 @@
 import type { Context } from '@deepseek-ai/cordis'
 import z from '@deepseek-ai/schemastery'
 import type { Agent, PreStepDecision } from '@deepseek-ai/dsh-agent'
+import { HarnessError } from '@deepseek-ai/dsh-error'
 import type { PreToolDecision, ToolExecution } from '@deepseek-ai/dsh-tools'
 
 export const name = 'call-budget'
+export const inject = ['tools']
+
+const CALL_BUDGET_INVALID_CONFIG = 'CALL_BUDGET_INVALID_CONFIG'
 
 /**
  * Plugin config, validated by the same-named schemastery schema plus the
@@ -65,16 +69,16 @@ function resolveBudget(config: Config): {
 } {
   const { total, tools } = config
   if (total === undefined && (tools === undefined || Object.keys(tools).length === 0)) {
-    throw new Error('call-budget: mount with at least one limit — `total`, non-empty `tools`, or both')
+    throw new HarnessError('call-budget: mount with at least one limit — `total`, non-empty `tools`, or both', CALL_BUDGET_INVALID_CONFIG)
   }
   if (total !== undefined && (!Number.isInteger(total) || total < 1)) {
-    throw new Error(`call-budget: invalid total ${total} — must be an integer >= 1`)
+    throw new HarnessError(`call-budget: invalid total ${total} — must be an integer >= 1`, CALL_BUDGET_INVALID_CONFIG)
   }
   const patterns: { pattern: RegExp; cap: number }[] = []
   for (const [key, cap] of Object.entries(tools ?? {})) {
-    if (key.length === 0) throw new Error('call-budget: `tools` patterns must not be empty')
+    if (key.length === 0) throw new HarnessError('call-budget: `tools` patterns must not be empty', CALL_BUDGET_INVALID_CONFIG)
     if (!Number.isInteger(cap) || cap < 1) {
-      throw new Error(`call-budget: invalid cap ${cap} for pattern "${key}" — must be an integer >= 1`)
+      throw new HarnessError(`call-budget: invalid cap ${cap} for pattern "${key}" — must be an integer >= 1`, CALL_BUDGET_INVALID_CONFIG)
     }
     patterns.push({ pattern: compilePattern(key), cap })
   }
@@ -83,7 +87,7 @@ function resolveBudget(config: Config): {
 
 /**
  * Reserve one call against every matching cap. The reservation is synchronous
- * and runs inside the ordered pre-execute stage, so a parallel batch cannot
+ * and runs during ordered call preparation, so a parallel batch cannot
  * over-issue: each call's reservation completes before the next call's starts.
  * An over-budget call still consumes the counters it fits under, because the
  * window is stopping anyway and the attempt was made.
@@ -114,6 +118,7 @@ function reserve(budget: Budget, total: number | undefined, toolName: string,
  * Install the guard's listeners.
  * @param ctx - plugin context; listeners are scoped to it and disposed with it.
  * @param config - validated {@link Config}; limits are re-checked fail-loud here.
+ * @throws A HarnessError with code `CALL_BUDGET_INVALID_CONFIG` before registration if any limit or pattern is invalid.
  */
 export function apply(ctx: Context, config: Config): void {
   const { total, patterns } = resolveBudget(config)
@@ -123,18 +128,20 @@ export function apply(ctx: Context, config: Config): void {
   // session resumed into a fresh Agent object starts with a fresh window.
   const budgets = new WeakMap<Agent, Budget>()
 
-  ctx.on('tools/pre-execute', async (exec: ToolExecution, next: () => Promise<PreToolDecision>): Promise<PreToolDecision> => {
-    // A direct `ctx.tools.execute()` caller belongs to no model turn; only
-    // agent-loop calls (model calls and PTC nested sub-dispatches, which
-    // forward the agent) participate.
-    if (!exec.agent) return next()
+  // A listener can skip the rest of the waterfall or replace its decision.
+  // The final guard must honor the same reservation, including a refusal.
+  const reservations = new WeakMap<Readonly<ToolExecution>, string | undefined>()
+  function reserveOnce(exec: Readonly<ToolExecution>): string | undefined {
+    if (!exec.agent) return undefined
+    if (reservations.has(exec)) return reservations.get(exec)
     let budget = budgets.get(exec.agent)
     if (budget === undefined) {
       budget = { total: 0, perTool: patterns.map(() => 0), stopped: false }
       budgets.set(exec.agent, budget)
     }
     const refusal = reserve(budget, total, exec.name, patterns)
-    if (refusal === undefined) return next()
+    reservations.set(exec, refusal)
+    if (refusal === undefined) return undefined
     // Stop the turn through the supported cancel lifecycle: `cancel` aborts
     // the turn signal synchronously (no await, so a listener inside the
     // scheduler cannot self-deadlock) and keeps queued work for a later turn.
@@ -142,8 +149,15 @@ export function apply(ctx: Context, config: Config): void {
     // aborted results for unstarted ones, so call/result pairs stay complete.
     budget.stopped = refusal
     exec.agent.cancel({ kind: 'hook', reason: refusal }, { keepInbox: true })
+    return refusal
+  }
+
+  ctx.on('tools/pre-execute', async (exec, next): Promise<PreToolDecision> => {
+    const refusal = reserveOnce(exec)
+    if (refusal === undefined) return next()
     return { kind: 'deny', reason: refusal }
   })
+  ctx.tools.guard(reserveOnce)
 
   ctx.on('agent/pre-step', async ({ agent, messages }, next): Promise<PreStepDecision> => {
     // A human input opens a fresh window: whatever ran before answered its

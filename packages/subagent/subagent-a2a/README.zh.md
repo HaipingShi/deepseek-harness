@@ -47,7 +47,9 @@ pnpm dsh --profile headless \
 <a id="protocol-and-lifecycle"></a>
 ## 协议与生命周期
 
-提供方启动时校验配置和仅文本输入，再通过官方 SDK 解析 Agent Card。发现成功就是发布边界。已发布的运行发送一条 `returnImmediately: false` 消息，接受 `text/plain`，并把运行取消信号传给 SDK。资源释放会中止本地 HTTP 操作，并等待结果结算。
+端点配置无效时，提供方会在注册前抛出 `A2A_INVALID_CONFIG`。每次运行的提示词至少包含一个内容块，且所有块都必须是文本，否则会抛出 `A2A_INVALID_PROMPT`。发布运行前，提供方通过官方 SDK 解析 Agent Card。发现阶段拦截重定向时会抛出 `A2A_PERMISSION_DENIED`。其他发现失败会抛出 `A2A_DISCOVERY_FAILED` 并保留原始异常。
+
+已发布的运行发送一条 `returnImmediately: false` 消息，接受 `text/plain`，并把运行取消信号传给 SDK。资源释放会中止本地 HTTP 操作，并等待结果结算。
 
 直接 agent 消息或已完成 task 映射为 `completed`。已取消、拒绝和失败的 task 分别映射为 `aborted`、`refusal` 和 `error`。`input-required`、`auth-required`、非终态 task、未知输出媒体以及传输失败都会成为带有固定有界诊断的 `error`。优先读取 task artifact；若无 artifact，再读取 status message 和最新 agent history message。远端异常文本、响应 payload、URL、header 和任务内容绝不会进入诊断。
 

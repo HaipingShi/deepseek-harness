@@ -1,7 +1,7 @@
-import { createServer, type Server } from 'node:http'
+import { createServer } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import express from 'express'
-import { afterEach, describe, expect, it } from 'vitest'
+import { describe, expect, it, onTestFinished } from 'vitest'
 import { Context } from '@deepseek-ai/cordis'
 import {
   type AgentCard,
@@ -28,14 +28,7 @@ import AgentLoop from '@deepseek-ai/dsh-agent-loop'
 import { createTestAgent, mountAgentLoopTestDependencies } from '@deepseek-ai/dsh-agent-loop-testkit'
 import { MockAdapter, textResponse } from '../../../core/agent-loop/tests/mock-adapter.ts'
 import * as a2a from '../src/index.ts'
-
-const servers: Server[] = []
-
-afterEach(async () => {
-  await Promise.all(servers.splice(0).map(server => new Promise<void>((resolve, reject) => {
-    server.close((error) => { if (error === undefined) resolve(); else reject(error) })
-  })))
-})
+import { a2aResult } from '../src/result.ts'
 
 function textPart(text: string) {
   return {
@@ -83,7 +76,9 @@ async function listenA2A(
 ): Promise<string> {
   const app = express()
   const server = createServer(app)
-  servers.push(server)
+  onTestFinished(async () => {
+    if (server.listening) await server[Symbol.asyncDispose]()
+  })
   await new Promise<void>((resolve, reject) => {
     server.once('error', reject)
     server.listen(0, '127.0.0.1', () => {
@@ -132,19 +127,25 @@ async function listenA2A(
     next()
   })
   app.use('/.well-known/agent-card.json', agentCardHandler({ agentCardProvider: handler }))
+  app.get('/redirect', (_req, res) => { res.redirect('/.well-known/agent-card.json') })
   app.use('/a2a', jsonRpcHandler({ requestHandler: handler, userBuilder: UserBuilder.noAuthentication }))
   return baseUrl
 }
 
-async function setup(agentUrl: string, headers: Record<string, string> = {}): Promise<{ ctx: Context; parent: Agent }> {
+async function setup(
+  agentUrl: string,
+  headers: Record<string, string> = {},
+  agentCardPath = '/.well-known/agent-card.json',
+): Promise<{ ctx: Context; parent: Agent }> {
   const ctx = new Context()
+  onTestFinished(() => ctx.fiber.dispose())
   await mountAgentLoopTestDependencies(ctx, { workingDirectory: true })
-  await ctx.plugin(AgentLoop, { agents: [] })
+  await ctx.plugin(AgentLoop, {})
   await ctx.plugin(SubagentRuntime)
   await ctx.plugin(a2a, {
     providerName: 'a2a',
     agentUrl,
-    agentCardPath: '/.well-known/agent-card.json',
+    agentCardPath,
     allowedOrigins: [],
     headers,
   })
@@ -155,20 +156,20 @@ async function setup(agentUrl: string, headers: Record<string, string> = {}): Pr
 
 describe('A2A result mapping', () => {
   it('maps direct messages and terminal tasks', () => {
-    expect(a2a.a2aResult(agentMessage('direct'))).toEqual({
+    expect(a2aResult(agentMessage('direct'))).toEqual({
       output: [{ type: 'text', text: 'direct' }],
       stopReason: 'completed',
     })
-    expect(a2a.a2aResult(task(TaskState.TASK_STATE_COMPLETED))).toMatchObject({
+    expect(a2aResult(task(TaskState.TASK_STATE_COMPLETED))).toMatchObject({
       output: [{ type: 'text', text: 'task output' }],
       stopReason: 'completed',
     })
-    expect(a2a.a2aResult(task(TaskState.TASK_STATE_CANCELED))).toMatchObject({ stopReason: 'aborted' })
-    expect(a2a.a2aResult(task(TaskState.TASK_STATE_REJECTED))).toMatchObject({
+    expect(a2aResult(task(TaskState.TASK_STATE_CANCELED))).toMatchObject({ stopReason: 'aborted' })
+    expect(a2aResult(task(TaskState.TASK_STATE_REJECTED))).toMatchObject({
       stopReason: 'refusal',
       diagnostic: 'Subagent failure (provider: A2A; category: remote-state; state: rejected)',
     })
-    expect(a2a.a2aResult(task(TaskState.TASK_STATE_FAILED))).toMatchObject({ stopReason: 'error' })
+    expect(a2aResult(task(TaskState.TASK_STATE_FAILED))).toMatchObject({ stopReason: 'error' })
   })
 
   it('rejects non-text output and non-terminal task states', () => {
@@ -179,12 +180,12 @@ describe('A2A result mapping', () => {
       filename: '',
       mediaType: 'application/json',
     }]
-    expect(a2a.a2aResult(message)).toEqual({
+    expect(a2aResult(message)).toEqual({
       output: [],
       stopReason: 'error',
       diagnostic: 'Subagent failure (provider: A2A; category: unsupported-output)',
     })
-    expect(a2a.a2aResult(task(TaskState.TASK_STATE_WORKING))).toMatchObject({
+    expect(a2aResult(task(TaskState.TASK_STATE_WORKING))).toMatchObject({
       stopReason: 'error',
       diagnostic: 'Subagent failure (provider: A2A; category: remote-state; state: non-terminal)',
     })
@@ -211,39 +212,75 @@ describe('A2A provider through the official SDK', () => {
     })
     expect(observedAuthorization).toEqual(['Bearer fixture-token', 'Bearer fixture-token'])
     await run.dispose()
-    await ctx.fiber.dispose()
   })
 
-  it('fails before publication for unsupported prompt content and unsafe URLs', async () => {
-    const baseUrl = await listenA2A()
+  it('rejects invalid input and preserves cancellation before contacting the remote agent', async () => {
+    const calls: Array<string | undefined> = []
+    const baseUrl = await listenA2A((value) => { calls.push(value) })
     const { ctx, parent } = await setup(baseUrl)
-    await expect(ctx.subagents.startActivation({
+    const activation = ctx.subagents.startActivation({
       provider: 'a2a',
       label: 'a2a fixture task',
       prompt: [{ type: 'reasoning', text: 'private' }],
       parent,
       signal: new AbortController().signal,
       delivery: 'caller',
-    })).rejects.toThrow('accepts text prompt blocks only; received reasoning')
-    await ctx.fiber.dispose()
+    })
+    await expect(activation).rejects.toMatchObject({
+      name: 'A2AError', code: 'A2A_INVALID_PROMPT',
+      message: 'subagent-a2a accepts text prompt blocks only; received reasoning',
+    })
+    const provider = ctx.subagents.getProvider('a2a')
+    if (!provider?.start) throw new Error('A2A provider is not registered')
+    const cause = new Error('caller cancelled')
+    await expect(provider.start({
+      parent, prompt: [{ type: 'text', text: 'hello' }], cwd: process.cwd(), signal: AbortSignal.abort(cause),
+    })).rejects.toBe(cause)
+    await expect(provider.start({
+      parent, prompt: [], cwd: process.cwd(), signal: new AbortController().signal,
+    })).rejects.toMatchObject({ name: 'A2AError', code: 'A2A_INVALID_PROMPT' })
+    expect(calls).toEqual([])
+  })
 
-    const unsafe = new Context()
-    await mountAgentLoopTestDependencies(unsafe, { workingDirectory: true })
-    await unsafe.plugin(AgentLoop, { agents: [] })
-    await unsafe.plugin(SubagentRuntime)
-    expect(unsafe.subagents.getProvider('a2a')).toBeUndefined()
-    // The mount settles however cordis contains the load failure; the loud
-    // contract is that the provider never registers.
-    await Promise.resolve(unsafe.plugin(a2a, {
+  it.each([
+    { agentUrl: 'not a URL' },
+    { agentUrl: 'http://example.com' },
+    { allowedOrigins: ['https://example.com/path'] },
+    { agentCardPath: '//example.com/card.json' },
+    { agentCardPath: '/card.json?query=1' },
+  ])('refuses invalid settings %j before registering a provider', async (invalid) => {
+    const ctx = new Context()
+    onTestFinished(() => ctx.fiber.dispose())
+    await mountAgentLoopTestDependencies(ctx, { workingDirectory: true })
+    await ctx.plugin(AgentLoop, {})
+    await ctx.plugin(SubagentRuntime)
+    await expect(ctx.plugin(a2a, {
       providerName: 'a2a',
-      agentUrl: 'http://example.com',
+      agentUrl: 'https://example.com',
       agentCardPath: '/.well-known/agent-card.json',
       allowedOrigins: [],
       headers: {},
-    })).catch(() => undefined)
-    await new Promise(resolveSettle => setTimeout(resolveSettle, 0))
-    expect(unsafe.subagents.getProvider('a2a')).toBeUndefined()
-    await unsafe.fiber.dispose()
+      ...invalid,
+    })).rejects.toMatchObject({ name: 'A2AError', code: 'A2A_INVALID_CONFIG' })
+    expect(ctx.subagents.getProvider('a2a')).toBeUndefined()
+  })
+
+  it.each([
+    ['/redirect', 'A2A_PERMISSION_DENIED'],
+    ['/missing', 'A2A_DISCOVERY_FAILED'],
+  ])('rejects discovery at %s without following redirects or sending a message', async (path, code) => {
+    const calls: Array<string | undefined> = []
+    const baseUrl = await listenA2A((value) => { calls.push(value) })
+    const { ctx, parent } = await setup(baseUrl, { authorization: 'Bearer fixture-token' }, path)
+    await expect(ctx.subagents.startActivation({
+      provider: 'a2a',
+      label: 'a2a fixture task',
+      prompt: [{ type: 'text', text: 'hello' }],
+      parent,
+      signal: new AbortController().signal,
+      delivery: 'caller',
+    })).rejects.toMatchObject({ name: 'A2AError', code })
+    expect(calls).toEqual(['Bearer fixture-token'])
   })
 
   it('does not send configured headers to an unapproved Agent Card interface origin', async () => {
@@ -269,6 +306,5 @@ describe('A2A provider through the official SDK', () => {
     })
     expect(observedAuthorization).toEqual(['Bearer fixture-token'])
     await run.dispose()
-    await ctx.fiber.dispose()
   })
 })

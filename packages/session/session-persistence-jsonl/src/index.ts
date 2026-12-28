@@ -1681,7 +1681,7 @@ export class JsonlSessionPersistence extends SessionPersistence {
   /* v8 ignore stop */
 
   /**
-   * Append and fsync event lines. On a partial write or sync failure, restore the
+   * Append and fsync event lines. On a write, sync or close failure, restore the
    * previous size before rethrowing because the unchanged cursor will retry the
    * batch; leaving partial bytes would create duplicate sequence numbers.
    */
@@ -1701,6 +1701,7 @@ export class JsonlSessionPersistence extends SessionPersistence {
       try {
         await handle.writeFile(content)
         await handle.sync()
+        await closeAppendHandle()
       } catch (error) {
         try {
           await closeAppendHandle()

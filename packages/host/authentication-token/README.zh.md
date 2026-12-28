@@ -39,6 +39,8 @@ kind: "package-reference"
 
 携带启动 Token query 的根路径请求由原 Token 交换处理：成功的 `GET /` 返回303、写入 Cookie，并重定向到 `./`；无效凭据返回401。其他路径的请求交给其路由 owner。WebApp 就绪后收集入口时，本插件向传入的基地址追加进程 Token，同时保留 authority、路径与其他 query 字段。贡献的入口允许自动打开。Token 不读取 WebApp 服务，也不拥有打印、就绪判断或原生浏览器打开器。
 
+Token 在签发浏览器 Cookie 前会消费有效的 DevBoard 一次性登录链接。如果此时登录存储不可用，浏览器会收到 HTTP 503。请从 DevBoard 重新打开应用以获取新链接。没有有效 Cookie 时，再次访问已消费的链接会返回 HTTP 401。
+
 浏览器会把同一 hostname 的 Cookie 发给每个 port，因此该 hostname 下所有已登录 authority 的 Cookie 会出现在同一个 `Cookie` 请求头中。成功的根路径交换因此还会让请求携带的其他 authority 的 Cookie 过期，只保留声明的签发时间最新的 16 个。它只选取符合生成格式的名称，并在不验证签名的情况下读取签发时间，因为其他 Harness home 使用不同的密钥签名。`/connect` 交换不让任何 Cookie 过期。
 
 打开有效的启动网址会签发浏览器 Cookie，有效期从此刻起算 `cookieMaxAgeDays` 天。Token 读取名称匹配的第一个 Cookie。如果它对当前 authority 和监听协议有效，Token 就为这份登录续期，否则开启一次独立登录。每份登录首次认证时都取得自己的 Peer，包括只提供请求头的情况。提供请求头和中止信号的请求持有 Peer，直到信号中止。并发请求和打开的连接会继续持有这个 Peer，Cookie 续期后也能复用。Device Hub 挂载或重载时，Token 重新登记活跃的 Peer，已打开的标签页可以继续在原有 WebSocket 上报 presence。

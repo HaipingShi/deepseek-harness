@@ -47,7 +47,9 @@ Supply credentials from deployment configuration, for example `authorization: !!
 <a id="protocol-and-lifecycle"></a>
 ## Protocol and lifecycle
 
-Provider startup validates configuration and text-only input, then resolves the Agent Card through the official SDK. Successful discovery is the publication boundary. The published run sends one message with `returnImmediately: false`, accepts `text/plain`, and passes the run's cancellation signal through the SDK. Disposal aborts the local HTTP operation and waits for the result to settle.
+The provider rejects invalid endpoint settings with `A2A_INVALID_CONFIG` before registration. Each run requires at least one prompt block and accepts only text (`A2A_INVALID_PROMPT`). Before publishing a run, the provider resolves the Agent Card through the official SDK. A blocked redirect during discovery raises `A2A_PERMISSION_DENIED`. Other discovery failures raise `A2A_DISCOVERY_FAILED` with the original cause.
+
+The published run sends one message with `returnImmediately: false`, accepts `text/plain`, and passes the run's cancellation signal through the SDK. Disposal aborts the local HTTP operation and waits for the result to settle.
 
 A direct agent message or a completed task becomes `completed`. Canceled, rejected, and failed tasks become `aborted`, `refusal`, and `error`. `input-required`, `auth-required`, non-terminal tasks, unknown output media, and transport failures become `error` with a bounded fixed diagnostic. Task artifacts are preferred; otherwise the status message and latest agent history message are considered. Remote exception text, response payloads, URLs, headers, and task content never enter the diagnostic.
 

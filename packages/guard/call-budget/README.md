@@ -74,13 +74,13 @@ This section explains how the guard counts and stops, and points at the code tha
 ### Design philosophy
 
 - **Deterministic, not heuristic.** A cap counts calls; it never judges progress, inspects arguments for similarity, or reads the prompt. The only inputs are the tool name and the configured numbers.
-- **Reserve in the ordered stage.** Counting happens in `tools/pre-execute`, which the scheduler runs sequentially per call even inside a parallel batch — each call's reservation completes before the next call's starts, so a batch cannot over-issue against the remaining budget.
+- **Reserve once per call.** The plugin requires the `tools` service. It reserves budget in `tools/pre-execute` and checks the same reservation in `ctx.tools.guard()` after policy and approval. If an earlier listener skips the budget listener by returning `allow` or an approved `ask`, the guard makes the reservation before dispatch. A listener cannot override a budget refusal. The scheduler orders these checks even for a parallel batch.
 - **Stop through the supported lifecycle.** Reaching a cap calls `agent.cancel({kind: 'hook', reason}, {keepInbox: true})`, which aborts the turn signal synchronously; a listener running inside the scheduler cannot deadlock on a stop that waits for tools. The scheduler's own abort handling drains started calls and records synthetic results for skipped ones.
-- **Fail loud at load.** A mount without limits, a cap below 1, a non-integer cap, or an empty pattern throws at plugin load, never a silent change of behavior.
+- **Configuration errors.** The plugin raises `CALL_BUDGET_INVALID_CONFIG` before it registers listeners if no limit is set, a limit is not a positive integer, or a pattern is empty.
 
 ### What counts
 
-Every call that reaches `tools/pre-execute` with an agent counts, in these groups: model-initiated calls, PTC `run_code` nested sub-dispatches (they forward the agent through the same stage), and calls a later listener denies. A direct `ctx.tools.execute()` caller without an agent is not part of any turn and does not count. A call that reserves and is then denied still consumed its reservation. Counters are exact at window scope; there is no look-back into a finished window.
+The budget counts model calls to tools and nested PTC `run_code` dispatches that carry an agent. A later denial leaves the reservation spent. A direct call without an agent uses no budget.
 
 ### Source map
 
@@ -137,7 +137,7 @@ These limits define when the guard is a poor fit. They are current package const
 
 - **A cost cap, not a progress judge** — the guard stops spending at the configured count whether or not the work was productive; choosing safe caps is the deployment's responsibility.
 - **Windows are in-memory and per process** — a session resumed into a new process starts with a fresh window; the budget is not a durable quota.
-- **Only pre-execute arrivals count** — a call an earlier `tools/pre-execute` listener denies before the guard's listener runs is not counted; order depends on the surrounding composition.
+- **Early refusals** — a call denied before it reaches either budget check uses no budget.
 - **Machine drivers can re-wake a stopped agent** — each re-wake is rejected before any model request, but a driver that loops on wake produces empty blocked turns until its own retry policy gives up.
 - **No per-window reporting** — the guard exposes no usage surface; audit consumption from the session log's tool calls.
 

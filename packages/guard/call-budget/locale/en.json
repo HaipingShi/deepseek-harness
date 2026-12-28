@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Tool call budget",
+    "description": "Limit the number of tool calls each agent can make between user messages."
+  }
+}

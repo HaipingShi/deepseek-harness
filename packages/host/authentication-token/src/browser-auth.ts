@@ -399,13 +399,17 @@ export class BrowserAuth {
    * @param baseUrl - canonical browser origin without credentials.
    * @param ttlMilliseconds - lifetime from 1 ms through 120 seconds.
    * @returns root URL carrying a fresh one-time authentication capability.
+   * @throws HarnessError with code TOKEN_HANDOFF_INVALID_LIFETIME for an invalid lifetime.
    */
   issueBrowserHandoff(baseUrl: string, ttlMilliseconds: number): string {
     if (!Number.isSafeInteger(ttlMilliseconds)
       || ttlMilliseconds <= 0
       || ttlMilliseconds > MAX_HANDOFF_MILLISECONDS
       || !Number.isSafeInteger(Date.now() + ttlMilliseconds)) {
-      throw new Error('host-authentication-token: browser handoff lifetime must be an integer from 1 through 120000 milliseconds')
+      throw new HarnessError(
+        'host-authentication-token: browser handoff lifetime must be an integer from 1 through 120000 milliseconds',
+        'TOKEN_HANDOFF_INVALID_LIFETIME',
+      )
     }
     const url = new URL(baseUrl)
     url.pathname = '/'
@@ -432,7 +436,8 @@ export class BrowserAuth {
    * and renews an existing browser login for this authority. It redirects to
    * the directory-relative clean `./`; a valid cookie lets
    * the caller serve the index. Pending verification returns 503 and invalid
-   * credentials return 401. The minting response also expires the other authorities'
+   * credentials return 401. A handoff is consumed before login issuance,
+   * even when issuance returns 503. The minting response also expires the other authorities'
    * generated-name cookies its request carries, except the
    * `RETAINED_OTHER_COOKIES` with the latest claimed issue time, so one
    * browser's `Cookie` header stays bounded.
@@ -463,7 +468,7 @@ export class BrowserAuth {
       && this.consumeBrowserHandoff(token, authority)
     if (authority !== undefined && tokens.length === 1 && (isLaunchToken || isBrowserHandoff)) {
       const renewal = browser?.state === 'allowed' ? browser : undefined
-      return this.exchange(req, res, secure, authority, renewal, isBrowserHandoff ? 'Lax' : 'Strict')
+      return this.exchange(req, res, secure, authority, renewal, isBrowserHandoff ? 'handoff' : 'launch')
     }
     if (browser?.state === 'allowed') {
       if (!tokens.length) return true
@@ -478,7 +483,7 @@ export class BrowserAuth {
   private exchange(
     req: ConnectionIndexRequest, res: ConnectionIndexResponse, secure: boolean, authority: string,
     renewal: { readonly nonce: string; readonly credential: BrowserSessionCredential } | undefined,
-    sameSite: 'Lax' | 'Strict' = 'Strict',
+    source: 'handoff' | 'launch',
   ): false | Promise<false> {
     const issuedAt = Date.now()
     const loginAt = renewal === undefined ? issuedAt : renewal.credential.loginAt
@@ -491,6 +496,7 @@ export class BrowserAuth {
     const send = (): false => {
       const value = encodeCookie(payload, this.secret)
       const name = cookieName(authority)
+      const sameSite = source === 'handoff' ? 'Lax' : 'Strict'
       const minted = sessionCookie(name, value, payload.expiresAt, Math.floor(this.maxAgeMilliseconds / 1000), secure, sameSite)
       const superseded = supersededCookieNames(header(req.headers, 'cookie'), name)
         .map(other => sessionCookie(other, '', 0, 0, secure))
@@ -512,9 +518,9 @@ export class BrowserAuth {
       if (req.signal?.aborted || req.socket?.destroyed) return false
       const admission = issued.state === 'allowed' ? ledger.admit(credential) : issued
       if (admission.state === 'allowed') return send()
-      if (admission.state === 'unavailable') return this.writeUnavailable(req, res)
+      if (admission.state === 'unavailable') return this.writeUnavailable(req, res, source === 'handoff')
       // A valid launch token can start a fresh login when logout wins the race with renewal.
-      if (renewal !== undefined) return this.exchange(req, res, secure, authority, undefined, sameSite)
+      if (renewal !== undefined) return this.exchange(req, res, secure, authority, undefined, source)
       this.writeUnauthorized(req, res)
       return false
     })
@@ -648,9 +654,12 @@ export class BrowserAuth {
     return true
   }
 
-  private writeUnavailable(req: ConnectionIndexRequest, res: ConnectionIndexResponse): false {
+  private writeUnavailable(req: ConnectionIndexRequest, res: ConnectionIndexResponse, handoffConsumed = false): false {
+    const message = handoffConsumed
+      ? 'Browser login temporarily unavailable. Open the app again from DevBoard to get a new link.\n'
+      : 'Browser login temporarily unavailable. Retry the request.\n'
     res.writeHead(503, { 'cache-control': 'no-store', 'content-type': 'text/plain; charset=utf-8' })
-    res.end(req.method === 'HEAD' ? undefined : 'Browser login temporarily unavailable. Retry the request.\n')
+    res.end(req.method === 'HEAD' ? undefined : message)
     return false
   }
 }

@@ -8,7 +8,7 @@ import { createLaunchEnvironmentSnapshot, DSH_LAUNCH_ENVIRONMENT_KEY } from '@de
 import type { BrowserHandoffService } from '@deepseek-ai/dsh-host-authentication-token'
 import { bindUrlHost, type WebServer } from '@deepseek-ai/dsh-host-webserver'
 import { apply, Config, internals } from '../src/index.ts'
-import type { DevBoardRuntimeControl, RuntimeControlOptions } from '../src/runtime-control.ts'
+import type { RuntimeControlOptions, RuntimeControlState } from '../src/runtime-control.ts'
 
 let dist: string | undefined
 const originalResolve = internals.resolveDistIndex
@@ -61,6 +61,27 @@ function provideBrowserHandoff(ctx: Context, overrides?: {
   }
   ctx.provide('browserHandoff', service)
   return service
+}
+
+function managedControl(connected: 'HELLO' | 'CLOSED' = 'HELLO') {
+  const lifecycle: string[] = []
+  let phase: RuntimeControlState['phase'] = 'CREATED'
+  const getState = (): RuntimeControlState => ({ protocol: 'devboard.runtime-control/v1', phase, openMode: 'session-handoff' })
+  return {
+    lifecycle,
+    connect: vi.fn(async () => {
+      lifecycle.push('hello')
+      phase = connected
+      return getState()
+    }),
+    markReady: vi.fn(() => {
+      lifecycle.push('ready')
+      phase = 'READY'
+      return getState()
+    }),
+    close: vi.fn(async () => { phase = 'CLOSED' }),
+    getState,
+  }
 }
 
 /** A fake Loader whose settlement the test controls. */
@@ -126,27 +147,10 @@ describe('web-app runtime glue', () => {
       provideBrowserHandoff(handoffCtx, { invalidateBrowserHandoffs })
     })
     await handoffFiber
-    let release: () => void
-    provideLoader(ctx, () => new Promise<void>((resolve) => { release = resolve }))
-    const lifecycle: string[] = []
-    let phase: 'CREATED' | 'HELLO' | 'READY' | 'CLOSED' = 'CREATED'
-    const connectControl = vi.fn(async () => {
-      lifecycle.push('hello')
-      phase = 'HELLO'
-      return { protocol: 'devboard.runtime-control/v1', phase, openMode: 'session-handoff' }
-    })
-    const markReady = vi.fn(() => {
-      lifecycle.push('ready')
-      phase = 'READY'
-      return { protocol: 'devboard.runtime-control/v1', phase, openMode: 'session-handoff' }
-    })
-    const closeControl = vi.fn(async () => { phase = 'CLOSED' })
-    const control = {
-      connect: connectControl,
-      markReady,
-      close: closeControl,
-      getState: () => ({ protocol: 'devboard.runtime-control/v1', phase, openMode: 'session-handoff' }),
-    } as unknown as DevBoardRuntimeControl
+    const gate = Promise.withResolvers<undefined>()
+    const settle = vi.fn(() => gate.promise)
+    provideLoader(ctx, settle)
+    const control = managedControl()
     let runtimeOptions: RuntimeControlOptions | undefined
     internals.createRuntimeControl = vi.fn((options: RuntimeControlOptions) => {
       runtimeOptions = options
@@ -157,9 +161,9 @@ describe('web-app runtime glue', () => {
     internals.openBrowser = openBrowser
 
     apply(ctx, new Config({ openBrowser: true, printUrl: true, surfaceContext: false }))
-    await new Promise(resolve => setTimeout(resolve, 0))
-    expect(connectControl).toHaveBeenCalledTimes(1)
-    expect(markReady).not.toHaveBeenCalled()
+    await vi.waitFor(() => { expect(settle).toHaveBeenCalledOnce() })
+    expect(control.connect).toHaveBeenCalledTimes(1)
+    expect(control.markReady).not.toHaveBeenCalled()
     expect(log).not.toHaveBeenCalled()
     expect(openBrowser).not.toHaveBeenCalled()
     expect(runtimeOptions?.createHandoffUrl()).toBe(
@@ -168,17 +172,20 @@ describe('web-app runtime glue', () => {
     runtimeOptions?.invalidateHandoffs()
     expect(invalidateBrowserHandoffs).toHaveBeenCalledTimes(1)
 
-    release!()
-    await new Promise(resolve => setTimeout(resolve, 0))
-    expect(lifecycle).toEqual(['hello', 'ready'])
+    gate.resolve(undefined)
+    await vi.waitFor(() => { expect(control.markReady).toHaveBeenCalledOnce() })
+    expect(control.lifecycle).toEqual(['hello', 'ready'])
     expect(log).not.toHaveBeenCalled()
     expect(openBrowser).not.toHaveBeenCalled()
     await handoffFiber.dispose()
-    await ctx.plugin((handoffCtx: Context) => { provideBrowserHandoff(handoffCtx) })
-    await new Promise(resolve => setTimeout(resolve, 0))
-    expect(connectControl).toHaveBeenCalledTimes(1)
+    expect(control.close).not.toHaveBeenCalled()
+    const replacement = vi.fn()
+    await ctx.plugin((handoffCtx: Context) => { provideBrowserHandoff(handoffCtx, { invalidateBrowserHandoffs: replacement }) })
+    runtimeOptions?.invalidateHandoffs()
+    expect(replacement).toHaveBeenCalledOnce()
+    expect(control.connect).toHaveBeenCalledTimes(1)
     await ctx.fiber.dispose()
-    expect(closeControl).toHaveBeenCalledTimes(1)
+    expect(control.close).toHaveBeenCalledTimes(1)
   })
 
   it('keeps managed handoff callbacks bound to the current Token provider and requires loopback', async () => {
@@ -191,23 +198,21 @@ describe('web-app runtime glue', () => {
       return undefined
     })
     apply(ctx, new Config({ openBrowser: false, printUrl: false, surfaceContext: false }))
-    await new Promise(resolve => setTimeout(resolve, 0))
-    expect(() => runtimeOptions?.createHandoffUrl()).toThrow('Browser handoff unavailable')
+    expect(() => runtimeOptions?.createHandoffUrl())
+      .toThrow(expect.objectContaining({ name: 'HarnessError', code: 'WEB_HANDOFF_UNAVAILABLE' }))
     runtimeOptions?.invalidateHandoffs()
     await ctx.fiber.dispose()
 
     const nonLoopback = new Context()
     nonLoopback.provide('webServer', fakeHttpServer('0.0.0.0'))
-    internals.createRuntimeControl = vi.fn(() => {
-      return {} as DevBoardRuntimeControl
-    })
+    internals.createRuntimeControl = vi.fn(() => managedControl())
     expect(() => {
       apply(nonLoopback, new Config({
         openBrowser: false,
         printUrl: false,
         surfaceContext: false,
       }))
-    }).toThrow('requires the loopback Web server')
+    }).toThrow(expect.objectContaining({ name: 'HarnessError', code: 'WEB_LOOPBACK_REQUIRED' }))
     await nonLoopback.fiber.dispose()
   })
 
@@ -218,35 +223,19 @@ describe('web-app runtime glue', () => {
       ctx.provide('webServer', fakeHttpServer())
       const handoffFiber = ctx.plugin((handoffCtx: Context) => { provideBrowserHandoff(handoffCtx) })
       await handoffFiber
-      let release: (() => void) | undefined
-      if (failure === 'loader') {
-        provideLoader(ctx, async () => { throw new Error('boot failed') })
-      } else {
-        provideLoader(ctx, () => new Promise<void>((resolve) => { release = resolve }))
-      }
-      let phase: 'CREATED' | 'HELLO' | 'CLOSED' = 'CREATED'
-      const connectControl = vi.fn(async () => {
-        phase = 'HELLO'
-        return { protocol: 'devboard.runtime-control/v1', phase, openMode: 'session-handoff' }
-      })
-      const markReady = vi.fn()
-      const closeControl = vi.fn(async () => { phase = 'CLOSED' })
-      const control = {
-        connect: connectControl,
-        markReady,
-        close: closeControl,
-        getState: () => ({ protocol: 'devboard.runtime-control/v1', phase, openMode: 'session-handoff' }),
-      } as unknown as DevBoardRuntimeControl
+      const gate = Promise.withResolvers<undefined>()
+      const settle = vi.fn(() => gate.promise)
+      provideLoader(ctx, settle)
+      const control = managedControl()
       internals.createRuntimeControl = vi.fn(() => control)
       apply(ctx, new Config({ openBrowser: false, printUrl: false, surfaceContext: false }))
-      await new Promise(resolve => setTimeout(resolve, 0))
+      await vi.waitFor(() => { expect(settle).toHaveBeenCalledOnce() })
       if (failure === 'browserHandoff') {
         await handoffFiber.dispose()
-        release?.()
-      }
-      await new Promise(resolve => setTimeout(resolve, 0))
-      expect(closeControl).toHaveBeenCalled()
-      expect(markReady).not.toHaveBeenCalled()
+        gate.resolve(undefined)
+      } else gate.reject(new Error('boot failed'))
+      await vi.waitFor(() => { expect(control.close).toHaveBeenCalled() })
+      expect(control.markReady).not.toHaveBeenCalled()
       await ctx.fiber.dispose()
     }
   })
@@ -256,22 +245,12 @@ describe('web-app runtime glue', () => {
     const ctx = new Context()
     ctx.provide('webServer', fakeHttpServer())
     provideBrowserHandoff(ctx)
-    const markReady = vi.fn()
-    const control = {
-      connect: vi.fn(async () => ({
-        protocol: 'devboard.runtime-control/v1', phase: 'CLOSED', openMode: 'session-handoff',
-      })),
-      markReady,
-      close: vi.fn(async () => {}),
-      getState: () => ({
-        protocol: 'devboard.runtime-control/v1', phase: 'CLOSED', openMode: 'session-handoff',
-      }),
-    } as unknown as DevBoardRuntimeControl
+    const control = managedControl('CLOSED')
     internals.createRuntimeControl = vi.fn(() => control)
     apply(ctx, new Config({ openBrowser: false, printUrl: false, surfaceContext: false }))
-    await new Promise(resolve => setTimeout(resolve, 0))
-    expect(markReady).not.toHaveBeenCalled()
+    await vi.waitFor(() => { expect(control.connect).toHaveBeenCalledOnce() })
     await ctx.fiber.dispose()
+    expect(control.markReady).not.toHaveBeenCalled()
   })
 
   it.each([

@@ -117,6 +117,7 @@ describe('product identifiers', () => {
     'packages/client/ui-entry-customization/src/client/index.ts',
     'packages/client/ui-entry-customization/tests/menu.client.spec.tsx',
     'packages/client/ui-workspace/tests/workspaces-service.client.spec.ts',
+    'packages/experimental/liveshare/tests/preset-surface.spec.ts',
     'packages/extensions/cordis-host-runner/tests/inspect-registry.spec.ts',
     'scripts/gen-tool-catalog.ts',
     'snapshots/session/cordis-inspect-liveness/client-fixture.mjs',
@@ -142,6 +143,7 @@ describe('product identifiers', () => {
     'apps/web/tests/creator-persona.e2e.ts',
     'docs/upgrade-guide/v0.2.2-rc.1/subagent-interrupt-default/guide.md',
     'docs/upgrade-guide/v0.2.2-rc.1/subagent-interrupt-default/guide.zh.md',
+    'packages/experimental/liveshare/tests/preset-surface.spec.ts',
   ])('still rewrites package imports in %s', (file) => {
     const source = "const preset = 'cordis'\nimport { Context } from 'cordis'\n"
     const text = file.endsWith('.md') ? `The \`cordis\` preset.\n\`\`\`ts\n${source}\`\`\`\n` : source

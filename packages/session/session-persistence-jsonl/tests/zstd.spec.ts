@@ -16,6 +16,7 @@ import {
   compressZstdFrame, createZstdFrameDecoder, decompressZstdFrame, decompressZstdPrefix, scanZstdFrames,
   type ZstdFrameDecoder,
 } from '../src/zstd.ts'
+import type { JsonlSessionHandle } from '../src/storage.ts'
 import { NodePrivateZstdFrameDecoder } from '../src/zstd-private-decoder.ts'
 import { PublicZstdFrameDecoder } from '../src/zstd-public-decoder.ts'
 import {
@@ -777,26 +778,13 @@ describe('JsonlSessionPersistence: default Zstandard encoding', () => {
     // Fail the fsync of the REWRITE specifically (sync call 2: call 1 is the
     // truncate repair's own sync) and make its rollback fail too.
     const probe = await open(path, 'r')
-    const prototype = Object.getPrototypeOf(probe) as { sync: () => Promise<void> }
+    const prototype = Object.getPrototypeOf(probe) as Pick<FileHandle, 'sync' | 'truncate'>
     await probe.close()
     const realSync = prototype.sync
-    let syncCalls = 0
-    const syncSpy = vi.spyOn(prototype, 'sync').mockImplementation(async function (this: FileHandle) {
-      syncCalls += 1
-      if (syncCalls === 2) throw new Error('simulated recovered-rewrite fsync failure')
-      return realSync.call(this)
-    })
-    const backend = ctx.sessionPersistence as unknown as {
-      rollbackAppend: (rollbackPath: string, size: number) => Promise<void>
-    }
-    const realRollback = backend.rollbackAppend.bind(backend)
-    let rollbackCalls = 0
-    backend.rollbackAppend = (rollbackPath: string, size: number): Promise<void> => {
-      rollbackCalls += 1
-      return rollbackCalls === 1
-        ? Promise.reject(new Error('simulated rollback failure'))
-        : realRollback(rollbackPath, size)
-    }
+    vi.spyOn(prototype, 'sync')
+      .mockImplementationOnce(realSync)
+      .mockRejectedValueOnce(new Error('simulated recovered-rewrite fsync failure'))
+    const rollback = vi.spyOn(prototype, 'truncate').mockRejectedValueOnce(new Error('simulated rollback failure'))
 
     const handle = await ctx.sessionPersistence.open(header.id, 'write')
     const thirdTurn: SessionEvent[] = [
@@ -806,7 +794,7 @@ describe('JsonlSessionPersistence: default Zstandard encoding', () => {
       // The recovered-tail rewrite is the first mutation: its fsync and rollback
       // both fail, so the rewrite's bytes stay in the file in an unknown state.
       await expect(handle.append(thirdTurn)).rejects.toThrow(/failed to roll back append/)
-      expect(rollbackCalls).toBe(1)
+      expect(rollback).toHaveBeenCalledTimes(1)
 
       // The next append is refused BEFORE any underlying write runs — no
       // second rewrite of the recovered events can reach the file.
@@ -818,10 +806,7 @@ describe('JsonlSessionPersistence: default Zstandard encoding', () => {
 
       // The routed live path refuses through the same latch, and close
       // surfaces the refusal while still releasing write ownership.
-      const live = handle as unknown as {
-        enqueueLive(event: SessionEvent, report: (error: unknown) => void): void
-        drainLive(): Promise<void>
-      }
+      const live = handle as JsonlSessionHandle
       live.enqueueLive({ type: 'turn/end', seq: SessionSeq(9), time: 10, data: { turn: 3, reason: { kind: 'completed' } } }, () => {})
       await expect(live.drainLive()).rejects.toThrow(/unknown physical state after a failed append rollback/)
       await expect(handle.close()).rejects.toThrow(/unknown physical state after a failed append rollback/)
@@ -839,8 +824,6 @@ describe('JsonlSessionPersistence: default Zstandard encoding', () => {
       const after = await readAll(ctx.sessionPersistence, header.id)
       expect(after.events.map(event => event.seq)).toEqual([0, 1, 2, 3, 4, 5, 6, 7, 8])
     } finally {
-      backend.rollbackAppend = realRollback
-      syncSpy.mockRestore()
       await handle.close().catch(() => {})
     }
   })
